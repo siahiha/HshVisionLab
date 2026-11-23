@@ -24,7 +24,11 @@ public sealed class EventStore : IDisposable
         }.ToString());
         _connection.Open();
         using SqliteCommand pragma = _connection.CreateCommand();
-        pragma.CommandText = "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;";
+        // Set this before creating the first table; preserve existing databases.
+        pragma.CommandText = "SELECT COUNT(*) FROM sqlite_schema WHERE type='table';";
+        bool emptyDatabase = Convert.ToInt64(pragma.ExecuteScalar()) == 0;
+        pragma.CommandText = (emptyDatabase ? "PRAGMA auto_vacuum=INCREMENTAL;" : "") +
+            "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;";
         pragma.ExecuteNonQuery();
         EnsureSchema();
     }

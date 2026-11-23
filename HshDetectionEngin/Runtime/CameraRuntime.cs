@@ -17,8 +17,8 @@ namespace HshDetectionEngin;
 public class CameraRuntime : IDisposable
 {
     private const float OverlayReferenceWidth = 850f;
-    private const float OverlayMinFontSize = 17f;
-    private const float OverlayMaxFontSize = 28f;
+    private const float OverlayReferenceHeight = 480f;
+    private const float OverlayFontSize = 17f;
 
     public CameraSettings Settings { get; }
     public string TrackingSessionId { get; private set; } = Guid.NewGuid().ToString("N");
@@ -950,27 +950,54 @@ public class CameraRuntime : IDisposable
             ? text
             : detection.Label;
 
-    private static float GetOverlayFontSize(int bitmapWidth, float scale = 1f) =>
-        Math.Clamp(bitmapWidth / OverlayReferenceWidth * scale, OverlayMinFontSize * scale, OverlayMaxFontSize * scale);
+    // Preview frames are resized before annotation. Scale the entire label,
+    // including its spacing, using the rendered size rather than source pixels.
+    private static float GetOverlayScale(Size size) =>
+        Math.Clamp(Math.Min(size.Width / OverlayReferenceWidth, size.Height / OverlayReferenceHeight), 9f / OverlayFontSize, 1f);
 
-    private static Font CreateOverlayFont(int bitmapWidth, float scale = 1f) =>
-        new("Tahoma", GetOverlayFontSize(bitmapWidth, scale), FontStyle.Bold, GraphicsUnit.Pixel);
+    private static Font CreateOverlayFont(Size size, float scale = 1f) =>
+        new("Tahoma", Math.Max(8f, OverlayFontSize * GetOverlayScale(size) * scale),
+            scale < 1f ? FontStyle.Regular : FontStyle.Bold, GraphicsUnit.Pixel);
+
+    private static StringFormat CreateOverlayTextFormat() => new(StringFormat.GenericTypographic)
+    {
+        FormatFlags = StringFormatFlags.NoWrap,
+        Trimming = StringTrimming.EllipsisCharacter,
+        LineAlignment = StringAlignment.Near
+    };
+
+    private static RectangleF PlaceOverlayLabel(Size frame, RectangleF detection, SizeF label, float gap)
+    {
+        const float margin = 2f;
+        float width = Math.Min(label.Width, Math.Max(1f, frame.Width - margin * 2f));
+        float height = Math.Min(label.Height, Math.Max(1f, frame.Height - margin * 2f));
+        float x = Math.Clamp(detection.Left, margin, Math.Max(margin, frame.Width - width - margin));
+        float y = detection.Bottom + gap;
+        if (y + height > frame.Height - margin) y = detection.Top - height - gap;
+        y = Math.Clamp(y, margin, Math.Max(margin, frame.Height - height - margin));
+        return new RectangleF(x, y, width, height);
+    }
 
     private void DrawOverlay(Bitmap bitmap)
     {
         using Graphics graphics = Graphics.FromImage(bitmap);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
         graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-        using Font font = CreateOverlayFont(bitmap.Width, .80f);
+        float scale = GetOverlayScale(bitmap.Size);
+        using Font font = CreateOverlayFont(bitmap.Size, .80f);
+        using StringFormat format = CreateOverlayTextFormat();
         string text = $"{Settings.Name} | FPS {_fps:0.0} | {LastInferenceMs:0.#} ms | {(_motionActive ? "MOTION" : "IDLE")} | q:{FrameSource.QueueCount}";
         SizeF textSize = graphics.MeasureString(text, font);
-        RectangleF background = new(5f, 5f, Math.Min(bitmap.Width - 10f, textSize.Width + 18f), textSize.Height + 10f);
+        float margin = 5f * scale;
+        float padding = 4f * scale;
+        RectangleF background = new(margin, margin, Math.Max(1f, Math.Min(bitmap.Width - margin * 2f, textSize.Width + padding * 2f)), textSize.Height + padding * 2f);
         using Brush backgroundBrush = new SolidBrush(Color.FromArgb(185, 5, 13, 24));
         using Pen border = new(Color.FromArgb(220, 255, 193, 7), 1f);
         using Brush foreground = new SolidBrush(Color.FromArgb(255, 255, 224, 126));
         graphics.FillRectangle(backgroundBrush, background);
         graphics.DrawRectangle(border, background.X, background.Y, background.Width, background.Height);
-        graphics.DrawString(text, font, foreground, background.X + 8f, background.Y + 4f);
+        graphics.DrawString(text, font, foreground, new RectangleF(background.X + padding, background.Y + padding,
+            Math.Max(1f, background.Width - padding * 2f), textSize.Height), format);
     }
 
     private void DrawAnalysisDetections(Mat frame, IReadOnlyList<AnalysisDetection> detections, Size sourceSize)
@@ -1000,13 +1027,10 @@ public class CameraRuntime : IDisposable
         using Graphics graphics = Graphics.FromImage(bitmap);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
         graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-        using Font font = CreateOverlayFont(bitmap.Width, .86f);
+        float scale = GetOverlayScale(bitmap.Size);
+        using Font font = CreateOverlayFont(bitmap.Size, .86f);
         using Brush shadow = new SolidBrush(Color.FromArgb(220, 0, 0, 0));
-        using StringFormat format = new(StringFormat.GenericTypographic)
-        {
-            FormatFlags = StringFormatFlags.NoClip,
-            LineAlignment = StringAlignment.Near
-        };
+        using StringFormat format = CreateOverlayTextFormat();
 
         foreach (AnalysisDetection detection in detections)
         {
@@ -1021,16 +1045,14 @@ public class CameraRuntime : IDisposable
                 ? $"{detection.Label} #{trackId} {detection.Confidence:P0}"
                 : $"{detection.Label} {detection.Confidence:P0}";
             label += MotionCaption(detection);
-            int labelY = bounds.Bottom + (int)Math.Ceiling(font.GetHeight(graphics));
-            if (labelY + font.Height > bitmap.Height) labelY = Math.Max(0, bounds.Y - font.Height - 2);
-
             SizeF labelSize = graphics.MeasureString(label, font);
-            float labelWidth = Math.Min(Math.Max(1f, bitmap.Width - bounds.X - 2f), labelSize.Width + 12f);
-            RectangleF labelBackground = new(bounds.X - 5f, labelY - 3f, labelWidth + 10f, labelSize.Height + 7f);
-            RectangleF textArea = new(bounds.X + 1f, labelY, labelWidth, labelSize.Height + 2f);
+            float padding = 3f * scale;
+            RectangleF labelBackground = PlaceOverlayLabel(bitmap.Size, bounds,
+                new SizeF(labelSize.Width + padding * 2f, labelSize.Height + padding * 2f), 3f * scale);
+            RectangleF textArea = RectangleF.Inflate(labelBackground, -padding, -padding);
             bool accepted = IsDetectionAcceptedForOverlay(detection);
             using Brush backgroundBrush = new SolidBrush(Color.FromArgb(205, 4, 12, 22));
-            using Pen border = new(IsTrackingAwaitingCompletion(detection) ? Color.Gold : accepted ? Color.FromArgb(235, 55, 205, 105) : Color.FromArgb(235, 235, 75, 75), 1.5f);
+            using Pen border = new(IsTrackingAwaitingCompletion(detection) ? Color.Gold : accepted ? Color.FromArgb(235, 55, 205, 105) : Color.FromArgb(235, 235, 75, 75), Math.Max(1f, 1.5f * scale));
             using Brush foreground = new SolidBrush(accepted ? Color.FromArgb(255, 180, 255, 195) : Color.FromArgb(255, 255, 170, 170));
             graphics.FillRectangle(backgroundBrush, labelBackground);
             graphics.DrawRectangle(border, labelBackground.X, labelBackground.Y, labelBackground.Width, labelBackground.Height);
@@ -1203,10 +1225,17 @@ public class CameraRuntime : IDisposable
         }
     }
 
-    private void DrawRois(Mat frame,List<RuntimeRoi> rois)
+    private void DrawRois(Mat frame, List<RuntimeRoi> rois)
     {
-        foreach(var r in rois) if(r.Polygon.Length>=3)
-        { using var vp=new VectorOfPoint(r.Polygon.Select(p=>new Point((int)p.X,(int)p.Y)).ToArray()); CvInvoke.Polylines(frame,vp,true,new MCvScalar(0,180,255),2); CvInvoke.PutText(frame,r.Name,new Point((int)r.Polygon[0].X,(int)r.Polygon[0].Y),FontFace.HersheySimplex,.55,new MCvScalar(0,180,255),1); }
+        float scale = GetOverlayScale(frame.Size);
+        foreach (var roi in rois)
+        {
+            if (roi.Polygon.Length < 3) continue;
+            using var points = new VectorOfPoint(roi.Polygon.Select(p => new Point((int)p.X, (int)p.Y)).ToArray());
+            CvInvoke.Polylines(frame, points, true, new MCvScalar(0, 180, 255), Math.Max(1, (int)Math.Round(2f * scale)));
+            CvInvoke.PutText(frame, roi.Name, new Point((int)roi.Polygon[0].X, (int)roi.Polygon[0].Y),
+                FontFace.HersheySimplex, .55 * scale, new MCvScalar(0, 180, 255), 1);
+        }
     }
 
     private static void DrawMotionRois(Bitmap bitmap, List<RuntimeRoi> rois)
@@ -1244,8 +1273,10 @@ public class CameraRuntime : IDisposable
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
             graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
 
-            using Font plateFont = CreateOverlayFont(bitmap.Width);
-            using Font specFont = CreateOverlayFont(bitmap.Width, .86f);
+            float scale = GetOverlayScale(bitmap.Size);
+            using Font plateFont = CreateOverlayFont(bitmap.Size);
+            using Font specFont = CreateOverlayFont(bitmap.Size, .86f);
+            using StringFormat format = CreateOverlayTextFormat();
             using Brush shadowBrush = new SolidBrush(Color.FromArgb(220, 0, 0, 0));
 
             foreach (PlateOverlayInfo overlay in _plateOverlay.Values)
@@ -1266,7 +1297,7 @@ public class CameraRuntime : IDisposable
 
             using Pen statusPen = new(
                 IsTrackingAwaitingCompletion(detection) ? Color.Gold : IsTrackPending(detection) ? Color.LimeGreen : overlay.Accepted ? Color.LimeGreen : Color.Red,
-                Math.Max(2f, bitmap.Width / 700f));
+                Math.Max(1f, 2f * scale));
             using Brush textBrush = new SolidBrush(Color.White);
             using Brush specBrush = new SolidBrush(overlay.Accepted ? Color.FromArgb(255, 160, 255, 180) : Color.FromArgb(255, 255, 160, 160));
             graphics.DrawRectangle(statusPen, plateRectangle.X, plateRectangle.Y, plateRectangle.Width, plateRectangle.Height);
@@ -1276,39 +1307,23 @@ public class CameraRuntime : IDisposable
 
             SizeF plateSize = graphics.MeasureString(plateText, plateFont);
             SizeF specificationSize = graphics.MeasureString(specifications, specFont);
-            float labelWidth = Math.Max(plateSize.Width, specificationSize.Width) + 18f;
-            float labelHeight = plateSize.Height + specificationSize.Height + 12f;
-
-            float labelX = plateRectangle.Left;
-            float labelY = plateRectangle.Bottom + 4f;
-
-            if (labelX + labelWidth > bitmap.Width)
-            {
-                labelX = Math.Max(2f, bitmap.Width - labelWidth - 2f);
-            }
-
-            if (labelY + labelHeight > bitmap.Height)
-            {
-                labelY = Math.Max(2f, plateRectangle.Top - labelHeight - 4f);
-            }
-
-            RectangleF labelBackground = new(labelX - 7f, labelY - 5f, labelWidth + 14f, labelHeight + 10f);
+            float padding = 3f * scale;
+            float rowGap = scale;
+            RectangleF labelBackground = PlaceOverlayLabel(bitmap.Size, plateRectangle,
+                new SizeF(Math.Max(plateSize.Width, specificationSize.Width) + padding * 2f,
+                    plateSize.Height + specificationSize.Height + rowGap + padding * 2f), 4f * scale);
             using Brush labelBackgroundBrush = new SolidBrush(Color.FromArgb(205, 4, 12, 22));
-            using Pen labelBorder = new(overlay.Accepted ? Color.FromArgb(235, 55, 205, 105) : Color.FromArgb(235, 235, 75, 75), 1.5f);
+            using Pen labelBorder = new(overlay.Accepted ? Color.FromArgb(235, 55, 205, 105) : Color.FromArgb(235, 235, 75, 75), Math.Max(1f, 1.5f * scale));
             graphics.FillRectangle(labelBackgroundBrush, labelBackground);
             graphics.DrawRectangle(labelBorder, labelBackground.X, labelBackground.Y, labelBackground.Width, labelBackground.Height);
 
             // Plate number is deliberately outside the plate rectangle.
             // No character labels are drawn over the plate image.
-            DrawTextWithShadow(graphics, plateText, plateFont, textBrush, shadowBrush, labelX, labelY);
-            DrawTextWithShadow(
-                graphics,
-                specifications,
-                specFont,
-                specBrush,
-                shadowBrush,
-                labelX,
-                labelY + plateSize.Height - 1f);
+            RectangleF textArea = RectangleF.Inflate(labelBackground, -padding, -padding);
+            DrawTextWithShadow(graphics, plateText, plateFont, textBrush, shadowBrush,
+                new RectangleF(textArea.X, textArea.Y, textArea.Width, plateSize.Height), format);
+            DrawTextWithShadow(graphics, specifications, specFont, specBrush, shadowBrush,
+                new RectangleF(textArea.X, textArea.Y + plateSize.Height + rowGap, textArea.Width, specificationSize.Height), format);
             }
         }
     }
@@ -1358,24 +1373,12 @@ public class CameraRuntime : IDisposable
         Font font,
         Brush foreground,
         Brush shadow,
-        float x,
-        float y)
-    {
-        graphics.DrawString(text, font, shadow, x + 1f, y + 1f);
-        graphics.DrawString(text, font, foreground, x, y);
-    }
-
-    private static void DrawTextWithShadow(
-        Graphics graphics,
-        string text,
-        Font font,
-        Brush foreground,
-        Brush shadow,
         RectangleF layout,
         StringFormat format)
     {
         RectangleF shadowLayout = layout;
-        shadowLayout.Offset(1f, 1f);
+        float offset = Math.Max(.5f, font.Size / OverlayFontSize);
+        shadowLayout.Offset(offset, offset);
         graphics.DrawString(text, font, shadow, shadowLayout, format);
         graphics.DrawString(text, font, foreground, layout, format);
     }

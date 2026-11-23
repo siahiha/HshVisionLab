@@ -40,6 +40,8 @@ public sealed class ServiceSettingsStore
             _service.Runtime.MaxEventQueueLength = Math.Clamp(_service.Runtime.MaxEventQueueLength, 1, 8);
             _service.Association ??= new ServiceAssociationSettings();
             _service.Retention ??= new ServiceRetentionSettings();
+            _service.DatabaseMaintenance ??= new DatabaseMaintenanceSettings();
+            _service.DatabaseMaintenance.Normalize();
             _service.HistorySubscription ??= new ClientSubscription();
             _service.HistorySubscription.Normalize();
             _service.Triggers ??= [];
@@ -96,6 +98,8 @@ public sealed class ServiceSettingsStore
             settings.Runtime.MaxEventQueueLength = Math.Clamp(settings.Runtime.MaxEventQueueLength, 1, 8);
             settings.Association ??= new ServiceAssociationSettings();
             settings.Retention ??= new ServiceRetentionSettings();
+            settings.DatabaseMaintenance ??= new DatabaseMaintenanceSettings();
+            settings.DatabaseMaintenance.Normalize();
             settings.HistorySubscription ??= new ClientSubscription();
             settings.HistorySubscription.Normalize();
             settings.Triggers ??= [];
@@ -104,6 +108,16 @@ public sealed class ServiceSettingsStore
             NormalizeInvocations(settings.Invocations);
             _service = settings;
             SaveServiceUnsafe();
+        }
+    }
+
+    public void SaveDatabaseMaintenance(DatabaseMaintenanceSettings settings, long expectedRevision)
+    {
+        lock (_gate)
+        {
+            var service = JsonClone(_service);
+            service.DatabaseMaintenance = settings;
+            SaveService(service, expectedRevision);
         }
     }
 

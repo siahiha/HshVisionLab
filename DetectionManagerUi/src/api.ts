@@ -1,4 +1,5 @@
 import type { CameraSettings, CameraStatus, Capability, ClientSubscription, DetectionEvent, FaceDatabaseHealth, FaceIdentity, FaceSample, FaceSimilarityPair, InvocationDefinition, InvocationLog, LiveOverlaySnapshot, ModelInfo, PalmIdentity, PalmPersonSummary, PalmSample, PalmSimilarityPair, PersonPlate, ServiceStatus, SettingsResponse, TriggerDefinition, TriggerTestEvaluationResult, WebRtcAnswer, WebRtcOffer, WebRtcPreviewDemand } from './types'
+import type { DatabaseMaintenanceResponse, DatabaseMaintenanceSettings, DatabaseMaintenanceStatus } from './databaseMaintenance'
 export type EventHistoryFilters = { fromUtc?: string; toUtc?: string; recordKind?: string; scenario?: string; scenarioId?: string; triggerId?: string; taskId?: string }
 export type EventDeletionRequest = EventHistoryFilters & { eventId?: string }
 export type EventDeletionStatus = {
@@ -17,6 +18,10 @@ const apiKey = import.meta.env.VITE_HSH_API_KEY as string | undefined
 export const serviceUrl = (path: string) => `${(import.meta.env.VITE_HSH_API_BASE_URL as string | undefined)?.replace(/\/+$/, '') ?? ''}${path}`
 async function request<T>(path: string, init?: RequestInit): Promise<T> { const headers = new Headers(init?.headers); if (init?.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json'); if (apiKey) headers.set('X-Hsh-Api-Key', apiKey); const response = await fetch(serviceUrl(path), { ...init, headers }); if (!response.ok) { let message = `${response.status} ${response.statusText}`; try { const payload = await response.json() as { message?: string; error?: string }; message = payload.message ?? payload.error ?? message } catch { /* status is enough */ } throw new ApiError(response.status, message) } if (response.status === 204) return undefined as T; const body = await response.text(); return body.trim() ? JSON.parse(body) as T : undefined as T }
 export const api = {
+  databaseMaintenance: () => request<DatabaseMaintenanceResponse>('/api/v1/database-maintenance', { signal: AbortSignal.timeout(10_000) }),
+  saveDatabaseMaintenance: (revision: number, settings: DatabaseMaintenanceSettings) => request<{ revision: number }>('/api/v1/database-maintenance', { method: 'PUT', body: JSON.stringify({ revision, settings }), signal: AbortSignal.timeout(10_000) }),
+  runDatabaseMaintenance: () => request<DatabaseMaintenanceStatus>('/api/v1/database-maintenance/run', { method: 'POST', signal: AbortSignal.timeout(10_000) }),
+  cancelDatabaseMaintenance: () => request<DatabaseMaintenanceStatus>('/api/v1/database-maintenance/cancel', { method: 'POST', signal: AbortSignal.timeout(10_000) }),
   startEventDeletion: (selection: EventDeletionRequest, operationId: string) => request<EventDeletionStatus>('/api/v1/event-deletions', { method: 'POST', body: JSON.stringify({ ...selection, operationId }), signal: AbortSignal.timeout(10_000) }),
   eventDeletion: (id: string) => request<EventDeletionStatus>(`/api/v1/event-deletions/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(10_000) }),
   cancelEventDeletion: (id: string) => request<EventDeletionStatus>(`/api/v1/event-deletions/${encodeURIComponent(id)}/cancel`, { method: 'POST', signal: AbortSignal.timeout(10_000) }),

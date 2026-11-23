@@ -96,6 +96,8 @@ export interface CameraSettings {
   rois: NamedRoi[];
   [key: string]: unknown;
 }
+import type { DatabaseMaintenanceSettings } from './databaseMaintenance';
+
 export interface ServiceSettings {
   schemaVersion: number;
   revision: number;
@@ -117,6 +119,7 @@ export interface ServiceSettings {
     webhookRetryDays: number;
   };
   historySubscription: ClientSubscription;
+  databaseMaintenance?: DatabaseMaintenanceSettings;
   triggers: TriggerDefinition[];
   invocations: InvocationDefinition[];
 }

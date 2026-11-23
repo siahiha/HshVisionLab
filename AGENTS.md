@@ -10,3 +10,10 @@
 - Do not add explanatory subtitles, banners, cards, tooltips, or placeholder paragraphs that describe a menu's purpose, repeat what its contents do, or explain internal application logic. This applies throughout the application. Add such prose only when the user explicitly requests it.
 - Keep interface text limited to concise titles, control labels, actual data/status, validation/errors, operation confirmations, and essential input guidance (units, accepted format/range, and special values such as zero). Do not use input guidance to explain processing algorithms, storage, architecture, or execution flow.
 - Put technical and behavioral explanations in developer documentation, not in the product interface. When editing a screen, remove redundant explanatory copy instead of moving it into another UI element.
+
+## CRUD controls
+
+- Put create, edit, save, and delete commands in the shared bottom action bar, outside the scrolling page content. Modal editors own an equivalent footer outside their scroll region.
+- Align the action group to the left in Persian (RTL) and to the right in English (LTR). Keep controls compact and consistent.
+- Publish only the active tab's and selected record's actions. Preserve drafts when switching tabs.
+- Every delete command, including bulk deletion, requires an asynchronous confirmation dialog before changing data. Do not use blocking native confirmation for deletion.

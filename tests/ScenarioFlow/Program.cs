@@ -12,6 +12,22 @@ string root = Path.Combine(AppContext.BaseDirectory, "test-data", Guid.NewGuid()
 var paths = new ServicePaths(root);
 paths.EnsureDirectories();
 DateTime now = DateTime.UtcNow;
+if (args.Contains("--preview-overlays"))
+{
+    PreviewOverlayChecks.Run(Check, Path.Combine(root, "preview-overlays"));
+    Console.WriteLine($"PASS: {checks} preview overlay checks.");
+    return;
+}
+if (args.Contains("--database-maintenance"))
+{
+    try
+    {
+        await DatabaseMaintenanceChecks.Run(Check, Path.Combine(root, "maintenance"));
+        Console.WriteLine($"PASS: {checks} database maintenance checks.");
+    }
+    catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; }
+    return;
+}
 if (args.Contains("--history-deletion-web-contract"))
 {
     await HistoryDeletionWebContractChecks.Run(Check, Path.Combine(root, "web-contract"));

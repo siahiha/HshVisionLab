@@ -38,6 +38,8 @@ builder.Services.AddSingleton(MediaMtxRuntime.Shared);
 builder.Services.AddSingleton<MediaMtxWebRtcProxy>();
 builder.Services.AddSingleton<DetectionRuntimeHost>();
 builder.Services.AddHostedService<ServiceWorker>();
+builder.Services.AddSingleton<DatabaseMaintenanceService>();
+builder.Services.AddHostedService(services => services.GetRequiredService<DatabaseMaintenanceService>());
 
 WebApplication app = builder.Build();
 app.UseCors("configured-ui");

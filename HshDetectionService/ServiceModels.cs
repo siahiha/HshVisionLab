@@ -13,6 +13,7 @@ public sealed class ServiceSettingsDocument
     public ServiceRuntimeSettings Runtime { get; set; } = new();
     public ServiceAssociationSettings Association { get; set; } = new();
     public ServiceRetentionSettings Retention { get; set; } = new();
+    public DatabaseMaintenanceSettings DatabaseMaintenance { get; set; } = new();
     /// <summary>
     /// Scenario definitions. All accepted detections are persisted independently;
     /// these profiles only decide when a referenced scenario event is complete.

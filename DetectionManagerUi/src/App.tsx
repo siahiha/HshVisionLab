@@ -61,6 +61,9 @@ import { api, ApiError, eventHistoryQuery, serviceUrl } from "./api";
 import type { EventDeletionRequest } from "./api";
 import { HistoryDeleteDialog } from "./HistoryDeleteDialog";
 import { HistoryDeletionProgress } from "./HistoryDeletionProgress";
+import { ActionBar, ActionBarOutlet, ActionBarProvider, ActionVisibility, RecordActionScope, RecordActions } from "./ActionBar";
+import { DeleteConfirmationProvider, useConfirmDelete } from "./DeleteConfirmation";
+import { DatabaseMaintenancePanel } from "./DatabaseMaintenancePanel";
 import { deletionFailureMessage } from "./historyDeletion";
 import { detectionPreviews, detectionSummaries } from "./detectionPresentation";
 import { DetectionHistoryCards } from "./DetectionHistoryCards";
@@ -375,6 +378,7 @@ function App() {
 
   return (
     <BrowserRouter>
+      <DeleteConfirmationProvider>
       <div className="app-shell">
         <div className="app-body">
         <aside className={`sidebar ${mobile ? "open" : ""}`}>
@@ -431,6 +435,7 @@ function App() {
           <div className="sidebar-scrim" onClick={() => setMobile(false)} />
         )}
         <main className="main-area">
+          <ActionBarProvider>
           <header className="topbar">
             <div className="breadcrumb">
               <button
@@ -475,15 +480,21 @@ function App() {
               <Route path="/settings" element={<SettingsPage />} />
             </Routes>
           </div>
+          <ActionBarOutlet />
+          </ActionBarProvider>
         </main>
         </div>
       </div>
+    </DeleteConfirmationProvider>
     </BrowserRouter>
   );
 }
 function PageTitle() {
   const location = useLocation();
   useDetectionStream();
+  useEffect(() => {
+    document.querySelector(".page-content")?.scrollTo({ top: 0, left: 0 });
+  }, [location.pathname]);
   return (
     <b>
       {navItems.find(
@@ -519,7 +530,7 @@ function Button({
   icon?: typeof Save;
 }) {
   return (
-    <button className={`button ${variant}`} {...props}>
+    <button type="button" className={`button ${variant}`} {...props}>
       {Icon && <Icon size={16} />}
       {children}
     </button>
@@ -794,6 +805,7 @@ function Dashboard() {
           <div
             className={`camera-wall count-${Math.min(6, Math.max(1, visibleCameras.length))}`}
           >
+            <RecordActionScope key={activeCameraPage}>
             {visibleCameras.map((camera) => (
               <CameraTile
                 key={camera.id}
@@ -810,6 +822,7 @@ function Dashboard() {
                 text="از مدیریت دوربین‌ها اولین منبع تصویر را اضافه کنید."
               />
             )}
+            </RecordActionScope>
           </div>
         )}
         {!focusedCameraId && list.length > cameraPageSize && (
@@ -968,9 +981,9 @@ function CameraTile({
           >
             {running ? <Pause size={14} /> : <Play size={14} />}
           </button>
-          <button className="camera-control-button" title="ویرایش دوربین" onClick={onEdit}>
-            <Pencil size={14} />
-          </button>
+          <RecordActions id={camera.id} label={camera.name}>
+            <Button variant="soft" icon={Pencil} onClick={onEdit}>ویرایش دوربین</Button>
+          </RecordActions>
           <button className="camera-control-button" title="نمای تمام‌صفحه و ROI" onClick={onFullscreen}>
             <Maximize2 size={14} />
           </button>
@@ -993,6 +1006,7 @@ function CameraFocusWorkspace({
   cameraId: string;
   onBack: () => void;
 }) {
+  const confirmDelete = useConfirmDelete();
   const detail = useCamera(cameraId);
   const statuses = useCameras();
   const action = useCameraAction();
@@ -1062,8 +1076,8 @@ function CameraFocusWorkspace({
     setRoiMode("view");
     setSaveError("");
   };
-  const removeRoi = () => {
-    if (!roi || !window.confirm(`ROI «${roi.name}» حذف شود؟`)) return;
+  const removeRoi = async () => {
+    if (!roi || !await confirmDelete(`ROI «${roi.name}» حذف شود؟`)) return;
     const rois = draft.rois.filter((item) => item.id !== roi.id);
     setDraft({ ...draft, rois });
     setActiveRoi(rois[0]?.id);
@@ -1092,14 +1106,14 @@ function CameraFocusWorkspace({
           <strong>{draft.name}</strong>
           <span><i className={`status-dot ${status?.running ? "online" : "warning"}`} />{status?.running ? "در حال دریافت" : "متوقف"}</span>
         </div>
-        <div className="camera-focus-actions">
+        <ActionBar>
           {status?.running ? (
             <Button variant="soft" icon={Pause} onClick={() => action.mutate({ id: cameraId, action: "stop" })}>توقف</Button>
           ) : (
             <Button variant="soft" icon={Play} onClick={() => action.mutate({ id: cameraId, action: "start" })}>شروع</Button>
           )}
           <Button icon={Save} disabled={mutation.isPending || roiMode !== "view"} onClick={save}>{mutation.isPending ? "در حال ذخیره..." : "ذخیره تنظیمات"}</Button>
-        </div>
+        </ActionBar>
       </div>
       {saveError && <div className="fullscreen-error"><AlertTriangle size={15} />{saveError}</div>}
       <div className="camera-focus-canvas">
@@ -1123,22 +1137,22 @@ function CameraFocusWorkspace({
           ))}
           {!draft.rois.length && <span className="focus-no-roi">ROI تعریف نشده است.</span>}
         </div>
-        <div className="camera-focus-footer-actions">
+        <ActionBar>
           {roiMode === "view" ? (
             <>
               <Button variant="soft" icon={Pencil} disabled={!roi} onClick={beginEdit}>ویرایش ROI</Button>
               <Button variant="soft" icon={Plus} onClick={beginNew}>ROI جدید</Button>
               <Button variant="danger" icon={Trash2} disabled={!roi} onClick={removeRoi}>حذف ROI</Button>
-              <span>برای شروع یکی از ابزارهای ROI را انتخاب کنید.</span>
+
             </>
           ) : (
             <>
               <Button icon={Save} onClick={saveRoi}>ذخیره ROI</Button>
               <Button variant="ghost" onClick={cancelRoi}>لغو</Button>
-              <span>{roiMode === "new" ? "حالت ساخت ROI: روی تصویر کلیک کنید و حداقل سه نقطه بگذارید." : "حالت ویرایش ROI: نقاط جدید را روی تصویر اضافه کنید."}</span>
+
             </>
           )}
-        </div>
+        </ActionBar>
       </div>
     </section>
   );
@@ -1150,6 +1164,7 @@ function CameraFullscreen({
   cameraId: string;
   onClose: () => void;
 }) {
+  const confirmDelete = useConfirmDelete();
   const detail = useCamera(cameraId);
   const statuses = useCameras();
   const action = useCameraAction();
@@ -1192,8 +1207,8 @@ function CameraFullscreen({
     setDraft({ ...draft, rois: [...draft.rois, next] });
     setActiveRoi(next.id);
   };
-  const removeRoi = () => {
-    if (!roi) return;
+  const removeRoi = async () => {
+    if (!roi || !await confirmDelete(`ROI «${roi.name}» حذف شود؟`)) return;
     const rois = draft.rois.filter((item) => item.id !== roi.id);
     setDraft({ ...draft, rois });
     setActiveRoi(rois[0]?.id);
@@ -1215,7 +1230,7 @@ function CameraFullscreen({
   };
   return (
     <div className="modal-backdrop camera-fullscreen-backdrop">
-      <section className="camera-fullscreen" aria-label="نمای تمام‌صفحه دوربین">
+      <section className="camera-fullscreen" aria-label="نمای تمام‌صفحه دوربین"><ActionBarProvider>
         <header className="camera-fullscreen-head">
           <div className="camera-fullscreen-title">
             <div className="camera-title-icon"><Camera size={22} /></div>
@@ -1239,9 +1254,9 @@ function CameraFullscreen({
                 شروع
               </Button>
             )}
-            <Button icon={Save} disabled={mutation.isPending} onClick={save}>
+            <ActionBar><Button icon={Save} disabled={mutation.isPending} onClick={save}>
               {mutation.isPending ? "در حال ذخیره..." : "ذخیره ROI"}
-            </Button>
+            </Button></ActionBar>
             <button className="icon-button fullscreen-close" onClick={onClose} title="بستن نمای کامل">
               <Minimize2 size={18} />
             </button>
@@ -1276,9 +1291,9 @@ function CameraFullscreen({
             <div className="fullscreen-roi-toolbar">
               <div>
                 <h4>ناحیه‌های تشخیص</h4>
-                <span>برای ویرایش، ROI را انتخاب کنید و روی تصویر نقطه اضافه کنید.</span>
+
               </div>
-              <Button variant="soft" icon={Plus} onClick={addRoi}>ROI جدید</Button>
+              <ActionBar><Button variant="soft" icon={Plus} onClick={addRoi}>ROI جدید</Button></ActionBar>
             </div>
             <div className="fullscreen-roi-list">
               {draft.rois.map((item) => (
@@ -1295,12 +1310,12 @@ function CameraFullscreen({
               {!draft.rois.length && <Empty icon={Database} title="ROI وجود ندارد" text="برای شروع ROI جدید بسازید." />}
             </div>
             <div className="fullscreen-actions">
-              <Button variant="danger" icon={Trash2} disabled={!roi} onClick={removeRoi}>حذف ROI انتخاب‌شده</Button>
-              <span><b>راهنما:</b> کلیک روی تصویر نقطه اضافه می‌کند؛ دکمهٔ برگشت برای حذف آخرین نقطه است.</span>
+              <ActionBar><Button variant="danger" icon={Trash2} disabled={!roi} onClick={removeRoi}>حذف ROI انتخاب‌شده</Button></ActionBar>
+
             </div>
           </aside>
         </div>
-      </section>
+      <ActionBarOutlet /></ActionBarProvider></section>
     </div>
   );
 }
@@ -1399,9 +1414,9 @@ function Cameras() {
       <PageHead
         title="دوربین‌ها و تشخیص"
         action={
-          <Button icon={Plus} onClick={() => setCreateOpen(true)}>
+          <ActionBar active={!createOpen}><Button icon={Plus} onClick={() => setCreateOpen(true)}>
             افزودن دوربین
-          </Button>
+          </Button></ActionBar>
         }
       />
       {createOpen && (
@@ -1468,10 +1483,7 @@ function Cameras() {
               <div className="panel editor-placeholder">
                 <Camera size={35} />
                 <b>یک دوربین را انتخاب کنید</b>
-                <span>
-                  مانند فرم CameraSettingsForm، تنظیمات General و Processing در
-                  اینجا قابل ویرایش است.
-                </span>
+
               </div>
             )}
           </section>
@@ -1519,7 +1531,7 @@ function CreateCamera({
           />
         </Field>
       </div>
-      <div className="form-actions">
+      <ActionBar>
         <Button variant="ghost" onClick={onCancel}>
           انصراف
         </Button>
@@ -1530,12 +1542,13 @@ function CreateCamera({
         >
           ساخت دوربین
         </Button>
-      </div>
+      </ActionBar>
     </section>
   );
 }
 
 function CameraEditor({ id }: { id: string }) {
+  const confirmDelete = useConfirmDelete();
   const detail = useCamera(id);
   const statuses = useCameras();
   const serviceStatus = useServiceStatus();
@@ -1594,8 +1607,8 @@ function CameraEditor({ id }: { id: string }) {
     setDraft({ ...draft, rois: [...draft.rois, next] });
     setActiveRoi(next.id);
   };
-  const removeRoi = () => {
-    if (!roi || !window.confirm(`ROI «${roi.name}» حذف شود؟`)) return;
+  const removeRoi = async () => {
+    if (!roi || !await confirmDelete(`ROI «${roi.name}» حذف شود؟`)) return;
     const rois = draft.rois.filter((item) => item.id !== roi.id);
     setDraft({ ...draft, rois });
     setActiveRoi(rois[0]?.id);
@@ -1735,7 +1748,7 @@ function CameraEditor({ id }: { id: string }) {
             <span>{draft.sourceUrl || "منبع تنظیم نشده"}</span>
           </div>
         </div>
-        <div className="title-actions">
+        <ActionBar>
           {status?.enabled === false ? null : status?.running ? (
             <Button
               variant="soft"
@@ -1760,13 +1773,13 @@ function CameraEditor({ id }: { id: string }) {
             variant="danger"
             icon={Trash2}
             disabled={deleteMutation.isPending}
-            onClick={() => {
-              if (window.confirm(`دوربین «${draft.name}» حذف شود؟`)) deleteMutation.mutate();
+            onClick={async () => {
+              if (await confirmDelete(`دوربین «${draft.name}» حذف شود؟`)) deleteMutation.mutate();
             }}
           >
             حذف دوربین
           </Button>
-        </div>
+        </ActionBar>
       </section>
       {serviceStatus.data && !serviceStatus.data.license.isValid && (
         <div className="error-box">
@@ -1840,17 +1853,17 @@ function CameraEditor({ id }: { id: string }) {
               onChange={(next) => roi && updateRoi({ ...roi, points: next })}
             />
             <div className="preview-toolbar">
-              <Button variant="soft" icon={Plus} onClick={addRoi}>
+              <ActionBar><Button variant="soft" icon={Plus} onClick={addRoi}>
                 ROI جدید
-              </Button>
-              <Button
+              </Button></ActionBar>
+              <ActionBar><Button
                 variant="danger"
                 icon={Trash2}
                 disabled={!roi}
                 onClick={removeRoi}
               >
                 حذف ROI
-              </Button>
+              </Button></ActionBar>
               <span>
                 {roi
                   ? `ROI فعال: ${roi.name} · ${roi.points.length} نقطه`
@@ -2767,6 +2780,7 @@ function RoiCanvas({
   editable?: boolean;
   onChange: (points: { x: number; y: number }[]) => void;
 }) {
+  const confirmDelete = useConfirmDelete();
   const ref = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const refreshTimer = useRef<number>();
@@ -2877,18 +2891,10 @@ function RoiCanvas({
         >
           <RefreshCw size={15} />
         </button>
-        <button
-          className="icon-button"
-          onClick={(e) => {
-            e.stopPropagation();
-            undo();
-          }}
-          disabled={!editable || !roi?.points.length}
-          title="حذف آخرین نقطه"
-        >
-          <Move size={15} />
-        </button>
-        <span>{editable ? "کلیک روی تصویر: افزودن نقطه · آخرین نقطه را با Undo حذف کنید" : "برای ویرایش، ابزار ویرایش ROI یا ROI جدید را انتخاب کنید."}</span>
+        <ActionBar active={editable}><Button variant="soft" icon={Move}
+          onClick={async () => { if (await confirmDelete("آخرین نقطهٔ ROI حذف شود؟")) undo(); }}
+          disabled={!roi?.points.length}>حذف آخرین نقطه</Button></ActionBar>
+
       </div>
     </div>
   );
@@ -3125,7 +3131,7 @@ function ProcessingSettings({
         <div>
           <h3>Processing tree</h3>
         </div>
-        <div className="head-actions">
+        <ActionBar>
           <Button
             variant="soft"
             icon={Plus}
@@ -3150,11 +3156,11 @@ function ProcessingSettings({
           >
             Palm
           </Button>
-        </div>
+        </ActionBar>
       </div>
       <div className="processing-body">
         <aside className="roi-tree">
-          <div className="roi-tree-actions">
+          <ActionBar>
             <Button variant="soft" icon={Plus} onClick={addRoi}>
               ROI جدید
             </Button>
@@ -3166,7 +3172,7 @@ function ProcessingSettings({
             >
               حذف ROI
             </Button>
-          </div>
+          </ActionBar>
           {draft.rois.map((item) => (
             <button
               key={item.id}
@@ -3194,7 +3200,7 @@ function ProcessingSettings({
             />
           )}
         </aside>
-        <div className="task-editor">
+        <div className="task-editor"><RecordActionScope key={roi?.id}>
           {roi ? (
             <>
               <div className="roi-editor-head">
@@ -3268,7 +3274,7 @@ function ProcessingSettings({
               title="ROI را انتخاب کنید"
             />
           )}
-        </div>
+        </RecordActionScope></div>
       </div>
     </section>
   );
@@ -3423,6 +3429,7 @@ function TaskEditor({
   onDelete: () => void;
   models: ModelInfo[];
 }) {
+  const confirmDelete = useConfirmDelete();
   const face = task.type.toLocaleLowerCase() === "face";
   const palm = task.type.toLocaleLowerCase() === "palm";
   const [sectionTab, setSectionTab] = useState<"detection" | "recognition" | "tracking" | "color">("detection");
@@ -3457,7 +3464,7 @@ function TaskEditor({
     onChange(next);
   };
   return (
-    <div className="task-card detailed">
+    <div className="task-card detailed selectable-record">
       <div className="task-card-top">
         <button
           type="button"
@@ -3478,9 +3485,9 @@ function TaskEditor({
           checked={task.enabled}
           onChange={(value) => onChange({ ...task, enabled: value })}
         />
-        <button className="icon-button danger-icon" onClick={onDelete}>
-          <Trash2 size={16} />
-        </button>
+        <RecordActions id={task.id} label={task.name}>
+          <Button variant="danger" icon={Trash2} onClick={async () => { if (await confirmDelete(`پردازش «${task.name}» حذف شود؟`)) onDelete(); }}>حذف پردازش</Button>
+        </RecordActions>
       </div>
       {cardExpanded && <>
       <div className="task-name-field">
@@ -3986,6 +3993,7 @@ function LivePreview({ camera }: { camera?: CameraStatus }) {
 }
 
 function Faces() {
+  const confirmDelete = useConfirmDelete();
   const people = usePeople();
   const palmPeopleSummary = usePalmPeopleSummary();
   const health = useQueryClient();
@@ -4087,22 +4095,22 @@ function Faces() {
               Palm similar samples
             </Button>
             {bulkSelected.size > 0 && (
-              <Button
+              <ActionBar><Button
                 variant="danger"
                 icon={Trash2}
                 disabled={removeMany.isPending}
-                onClick={() => {
+                onClick={async () => {
                   const names = (people.data ?? [])
                     .filter((person) => bulkSelected.has(person.id))
                     .map((person) => person.name)
                     .slice(0, 5);
                   const suffix = bulkSelected.size > names.length ? " و افراد دیگر" : "";
-                  if (window.confirm(`حذف ${bulkSelected.size} فرد به‌همراه نمونه‌های چهره، کف‌دست و پلاک انجام شود؟\n\n${names.join("، ")}${suffix}`))
+                  if (await confirmDelete(`حذف ${bulkSelected.size} فرد به‌همراه نمونه‌های چهره، کف‌دست و پلاک انجام شود؟\n\n${names.join("، ")}${suffix}`))
                     removeMany.mutate([...bulkSelected]);
                 }}
               >
                 حذف گروهی ({bulkSelected.size})
-              </Button>
+              </Button></ActionBar>
             )}
           </div>
         }
@@ -4208,13 +4216,13 @@ function Faces() {
               }
               placeholder="نام شخص جدید"
             />
-            <Button
+            <ActionBar><Button
               icon={Plus}
               onClick={() => name.trim() && create.mutate(name.trim())}
-              disabled={create.isPending}
+              disabled={create.isPending || !name.trim()}
             >
-              افزودن
-            </Button>
+              افزودن شخص
+            </Button></ActionBar>
           </div>
           {create.error instanceof Error && (
             <div className="preview-error">
@@ -4229,8 +4237,8 @@ function Faces() {
               id={selected}
               people={people.data ?? []}
               onRename={(next) => rename.mutateAsync({ id: selected, name: next })}
-              onDelete={() => {
-                if (window.confirm("این شخص و تمام نمونه‌های چهرهٔ او حذف شود؟")) {
+              onDelete={async () => {
+                if (await confirmDelete("این شخص و تمام نمونه‌های چهرهٔ او حذف شود؟")) {
                   remove.mutate(selected);
                 }
               }}
@@ -4242,10 +4250,7 @@ function Faces() {
             <div className="panel editor-placeholder">
               <UsersRound size={35} />
               <b>یک شخص را انتخاب کنید</b>
-              <span>
-                در این بخش تمام نمونه‌ها، وضعیت Image missing و عملیات انتقال در
-                دسترس است.
-              </span>
+
             </div>
           )}
         </section>
@@ -4277,6 +4282,7 @@ function PersonDetail({
   renameError?: string;
   deleteError?: string;
 }) {
+  const confirmDelete = useConfirmDelete();
   const samples = usePersonSamples(id);
   const palmSamples = usePersonPalmSamples(id);
   const plates = usePersonPlates(id);
@@ -4341,7 +4347,7 @@ function PersonDetail({
                   value={nextName}
                   onChange={(e) => setNextName(e.target.value)}
                 />
-                <Button
+                <ActionBar><Button
                   variant="soft"
                   icon={Save}
                   disabled={renamePending}
@@ -4353,8 +4359,8 @@ function PersonDetail({
                       .catch(() => undefined);
                   }}
                 >
-                  ثبت
-                </Button>
+                  ثبت نام
+                </Button></ActionBar>
               </div>
             ) : (
               <h2>{person.name}</h2>
@@ -4366,8 +4372,8 @@ function PersonDetail({
             </span>
           </div>
         </div>
-        <div className="title-actions">
-          <Button
+        <ActionBar>
+          {!edit && <Button
             variant="soft"
             icon={Pencil}
             onClick={() => {
@@ -4376,11 +4382,12 @@ function PersonDetail({
             }}
           >
             Rename
-          </Button>
+          </Button>}
+          {edit && <Button variant="ghost" onClick={() => setEdit(false)}>انصراف</Button>}
           <Button variant="danger" icon={Trash2} onClick={onDelete}>
             حذف شخص
           </Button>
-        </div>
+        </ActionBar>
       </section>
       {(renameError || deleteError) && (
         <div className="preview-error">
@@ -4407,7 +4414,7 @@ function PersonDetail({
             <h3>نمونه‌های این شخص</h3>
             <span>حداکثر ۱۰ نمونه</span>
           </div>
-          <div className="title-actions">
+          <ActionBar>
             <label className="button primary upload-button">
               <Plus size={16} />
               افزودن تصویر
@@ -4437,7 +4444,7 @@ function PersonDetail({
                 }}
               />
             </label>
-          </div>
+          </ActionBar>
         </div>
         {(uploadNotice || uploadError) && (
           <div className={uploadError ? "preview-error" : "preview-note"}>
@@ -4448,7 +4455,7 @@ function PersonDetail({
         {samples.isLoading ? (
           <Loading />
         ) : (
-          <div className="sample-grid detailed-samples">
+          <div className="sample-grid detailed-samples"><RecordActionScope key={id}>
             {(samples.data ?? []).map((sample) => (
               <SampleCard
                 key={sample.id}
@@ -4463,8 +4470,8 @@ function PersonDetail({
                   });
                 }}
                 onStartMove={() => setMoveSample(sample.id)}
-                onDelete={() => {
-                  if (window.confirm("این نمونه حذف شود؟")) del.mutate(sample.id);
+                onDelete={async () => {
+                  if (await confirmDelete("این نمونه حذف شود؟")) del.mutate(sample.id);
                 }}
               />
             ))}
@@ -4475,7 +4482,7 @@ function PersonDetail({
                 text="برای enrollment یک یا چند تصویر چهره انتخاب کنید."
               />
             )}
-          </div>
+          </RecordActionScope></div>
         )}
       </section>}
       {activeTab === "palm" && (
@@ -4500,6 +4507,7 @@ function PalmSamplesPanel({
   loading: boolean;
   client: ReturnType<typeof useQueryClient>;
 }) {
+  const confirmDelete = useConfirmDelete();
   const settings = useSettings();
   const palmTask = settings.data?.detection.cameras
     .flatMap((camera) => camera.rois.flatMap((roi) => roi.processing))
@@ -4535,14 +4543,14 @@ function PalmSamplesPanel({
     <section className="panel">
       <div className="panel-head">
         <div><h3>نمونه‌های پالم</h3><span>حداکثر ۱۰ نمونه برای هر فرد</span></div>
-        <div className="title-actions">
+        <ActionBar>
           <label className="button primary upload-button"><Plus size={16} /> افزودن تصویر
             <input type="file" accept="image/*" multiple disabled={!palmEnrollmentReady || upload.isPending} onChange={(e) => { void uploadFiles(e.target.files); e.currentTarget.value = ""; }} />
           </label>
           <label className="button soft upload-button"><FolderOpen size={16} /> Import folder
             <input {...({ webkitdirectory: "", directory: "" } as Record<string, string>)} type="file" accept="image/*" multiple disabled={!palmEnrollmentReady || upload.isPending} onChange={(e) => { void uploadFiles(e.target.files); e.currentTarget.value = ""; }} />
           </label>
-        </div>
+        </ActionBar>
       </div>
       {settings.isFetched && !palmEnrollmentReady && (
         <div className="preview-error">
@@ -4551,10 +4559,10 @@ function PalmSamplesPanel({
         </div>
       )}
       {(notice || error) && <div className={error ? "preview-error" : "preview-note"}><AlertTriangle size={15} />{error || notice}</div>}
-      {loading ? <Loading /> : <div className="sample-grid detailed-samples">
-        {samples.map((sample) => <PalmSampleCard key={sample.id} sample={sample} people={people} moving={moveSample === sample.id} onStartMove={() => setMoveSample(sample.id)} onMove={async (target) => { await api.movePalmSample(sample.id, target); setMoveSample(undefined); await client.invalidateQueries({ queryKey: ["palm-samples", id] }); await client.invalidateQueries({ queryKey: ["palm-people-summary"] }); await client.invalidateQueries({ queryKey: keys.people, refetchType: "active" }); }} onDelete={() => { if (window.confirm("این نمونهٔ پالم حذف شود؟")) del.mutate(sample.id); }} />)}
+      {loading ? <Loading /> : <div className="sample-grid detailed-samples"><RecordActionScope key={id}>
+        {samples.map((sample) => <PalmSampleCard key={sample.id} sample={sample} people={people} moving={moveSample === sample.id} onStartMove={() => setMoveSample(sample.id)} onMove={async (target) => { await api.movePalmSample(sample.id, target); setMoveSample(undefined); await client.invalidateQueries({ queryKey: ["palm-samples", id] }); await client.invalidateQueries({ queryKey: ["palm-people-summary"] }); await client.invalidateQueries({ queryKey: keys.people, refetchType: "active" }); }} onDelete={async () => { if (await confirmDelete("این نمونهٔ پالم حذف شود؟")) del.mutate(sample.id); }} />)}
         {!samples.length && <Empty icon={UserRound} title="نمونهٔ پالم برای این فرد ثبت نشده" />}
-      </div>}
+      </RecordActionScope></div>}
     </section>
   );
 }
@@ -4573,10 +4581,10 @@ function PalmSampleCard({
   onMove: (target: string) => Promise<void>;
   onDelete: () => void;
 }) {
-  return <div className="sample-card">
+  return <div className="sample-card selectable-record">
     <IdentitySampleImage imageUrl={api.palmSampleImageUrl(sample.id)} alt={sample.originalFileName} />
     <div><b>Sample {sample.sampleNumber} · #{sample.personNumber}</b><span title={sample.originalFileName}>{sample.originalFileName || "Image missing"}</span><small>confidence {fmt(sample.detectionConfidence, 2)} · {fmtDate(sample.createdAtUtc)}</small>
-      <div className="sample-actions"><button className="icon-button" title="انتقال به شخص دیگر" onClick={onStartMove}><Move size={14} /></button><button className="icon-button danger-icon" title="حذف نمونه" onClick={onDelete}><Trash2 size={14} /></button>{moving && <select defaultValue="" onChange={(e) => { const target = people.find((item) => item.id === e.target.value); if (target && window.confirm(`نمونه به ${target.name} منتقل شود؟`)) void onMove(target.id); }}><option value="">انتخاب مقصد</option>{people.filter((item) => item.id !== sample.personId && !item.isUnknown).map((item) => <option key={item.id} value={item.id}>#{item.personNumber} {item.name}</option>)}</select>}</div>
+      <RecordActions id={sample.id} label={`Sample ${sample.sampleNumber}`}><Button variant="soft" icon={Move} onClick={onStartMove}>انتقال نمونه</Button><Button variant="danger" icon={Trash2} onClick={onDelete}>حذف نمونه</Button>{moving && <select defaultValue="" onChange={(e) => { const target = people.find((item) => item.id === e.target.value); if (target && window.confirm(`نمونه به ${target.name} منتقل شود؟`)) void onMove(target.id); }}><option value="">انتخاب مقصد</option>{people.filter((item) => item.id !== sample.personId && !item.isUnknown).map((item) => <option key={item.id} value={item.id}>#{item.personNumber} {item.name}</option>)}</select>}</RecordActions>
     </div>
   </div>;
 }
@@ -4591,6 +4599,7 @@ function PlatesPanel({
   loading: boolean;
   client: ReturnType<typeof useQueryClient>;
 }) {
+  const confirmDelete = useConfirmDelete();
   const [plateText, setPlateText] = useState("");
   const [notes, setNotes] = useState("");
   const [primary, setPrimary] = useState(false);
@@ -4601,9 +4610,9 @@ function PlatesPanel({
   const remove = useMutation({ mutationFn: api.deletePersonPlate, onSuccess: () => void client.invalidateQueries({ queryKey: ["person-plates", personId] }) });
   return <section className="panel">
     <div className="panel-head"><div><h3>پلاک‌های این شخص</h3></div></div>
-    <div className="plate-form"><input value={plateText} onChange={(e) => setPlateText(e.target.value)} placeholder="شماره پلاک" /><input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="یادداشت" /><label className="check-inline"><input type="checkbox" checked={primary} onChange={(e) => setPrimary(e.target.checked)} /> پلاک اصلی</label><Button icon={Plus} disabled={!plateText.trim() || add.isPending} onClick={() => add.mutate()}>افزودن پلاک</Button></div>
+    <div className="plate-form"><input value={plateText} onChange={(e) => setPlateText(e.target.value)} placeholder="شماره پلاک" /><input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="یادداشت" /><label className="check-inline"><input type="checkbox" checked={primary} onChange={(e) => setPrimary(e.target.checked)} /> پلاک اصلی</label><ActionBar><Button icon={Plus} disabled={!plateText.trim() || add.isPending} onClick={() => add.mutate()}>افزودن پلاک</Button></ActionBar></div>
     {add.error instanceof Error && <div className="preview-error"><AlertTriangle size={15} />{add.error.message}</div>}
-    {loading ? <Loading /> : <div className="plate-list">{plates.map((plate) => <div className="plate-row" key={plate.id}><div><b>{plate.plateText}</b><span>{plate.isPrimary ? "پلاک اصلی" : "پلاک ثانویه"}{plate.notes ? ` · ${plate.notes}` : ""}</span></div><button className="icon-button danger-icon" title="حذف پلاک" onClick={() => { if (window.confirm(`پلاک ${plate.plateText} حذف شود؟`)) remove.mutate(plate.id); }}><Trash2 size={14} /></button></div>)}{!plates.length && <Empty icon={Database} title="پلاکی ثبت نشده" text="شمارهٔ پلاک این فرد را اضافه کنید." />}</div>}
+    {loading ? <Loading /> : <div className="plate-list"><RecordActionScope key={personId}>{plates.map((plate) => <div className="plate-row selectable-record" key={plate.id}><div><b>{plate.plateText}</b><span>{plate.isPrimary ? "پلاک اصلی" : "پلاک ثانویه"}{plate.notes ? ` · ${plate.notes}` : ""}</span></div><RecordActions id={plate.id} label={plate.plateText}><Button variant="danger" icon={Trash2} disabled={remove.isPending} onClick={async () => { if (await confirmDelete(`پلاک ${plate.plateText} حذف شود؟`)) remove.mutate(plate.id); }}>حذف پلاک</Button></RecordActions></div>)}{!plates.length && <Empty icon={Database} title="پلاکی ثبت نشده" text="شمارهٔ پلاک این فرد را اضافه کنید." />}</RecordActionScope></div>}
   </section>;
 }
 function SampleCard({
@@ -4622,7 +4631,7 @@ function SampleCard({
   onDelete: () => void;
 }) {
   return (
-    <div className="sample-card">
+    <div className="sample-card selectable-record">
       <FaceSampleImage sampleId={sample.id} alt={sample.originalFileName} />
       <div>
         <b>
@@ -4635,21 +4644,9 @@ function SampleCard({
           confidence {fmt(sample.detectionConfidence, 2)} ·{" "}
           {fmtDate(sample.createdAtUtc)}
         </small>
-        <div className="sample-actions">
-          <button
-            className="icon-button"
-            title="انتقال به شخص دیگر"
-            onClick={onStartMove}
-          >
-            <Move size={14} />
-          </button>
-          <button
-            className="icon-button danger-icon"
-            title="حذف نمونه"
-            onClick={onDelete}
-          >
-            <Trash2 size={14} />
-          </button>
+        <RecordActions id={sample.id} label={`Sample ${sample.sampleNumber}`}>
+          <Button variant="soft" icon={Move} onClick={onStartMove}>انتقال نمونه</Button>
+          <Button variant="danger" icon={Trash2} onClick={onDelete}>حذف نمونه</Button>
           {moveSample && (
             <select
               defaultValue=""
@@ -4673,7 +4670,7 @@ function SampleCard({
                 ))}
             </select>
           )}
-        </div>
+        </RecordActions>
       </div>
     </div>
   );
@@ -4753,7 +4750,7 @@ function SimilarityDialog({
   };
   return (
     <div className="modal-backdrop">
-      <section className="modal-panel similarity-dialog">
+      <section className="modal-panel similarity-dialog"><ActionBarProvider>
         <div className="panel-head">
           <div>
             <h3>Similar face samples</h3>
@@ -4785,10 +4782,10 @@ function SimilarityDialog({
             {busy ? "در حال بررسی..." : "Check similarity"}
           </Button>
         </div>
-        <div className="similar-results">
+        <div className="similar-results"><RecordActionScope>
           {pairs?.map((pair, index) => (
             <div
-              className="similar-pair"
+              className="similar-pair selectable-record"
               key={`${pair.left.id}-${pair.right.id}`}
             >
               <FaceSampleImage sampleId={pair.left.id} alt="left" />
@@ -4806,9 +4803,9 @@ function SimilarityDialog({
                 </b>
                 <span>#{pair.right.personNumber}</span>
               </div>
-              <Button variant="soft" onClick={() => void merge(pair)}>
+              <RecordActions id={`${pair.left.id}:${pair.right.id}`} label={`${pair.right.personName} ← ${pair.left.personName}`}><Button variant="soft" onClick={() => void merge(pair)}>
                 ادغام در اولی
-              </Button>
+              </Button></RecordActions>
             </div>
           ))}
           {pairs && !pairs.length && (
@@ -4825,14 +4822,14 @@ function SimilarityDialog({
               text="آستانه را انتخاب و Check را اجرا کنید."
             />
           )}
-        </div>
+        </RecordActionScope></div>
         <div className="modal-foot">
           <span>{people.length} شخص در مقایسه</span>
-          <Button variant="ghost" onClick={onClose}>
+          <ActionBar><Button variant="ghost" onClick={onClose}>
             بستن
-          </Button>
+          </Button></ActionBar>
         </div>
-      </section>
+      <ActionBarOutlet /></ActionBarProvider></section>
     </div>
   );
 }
@@ -4857,7 +4854,7 @@ function PalmSimilarityDialog({ onClose }: { onClose: () => void }) {
   };
   return (
     <div className="modal-backdrop">
-      <section className="modal-panel similarity-dialog">
+      <section className="modal-panel similarity-dialog"><ActionBarProvider>
         <div className="panel-head">
           <div><h3>Similar palm samples</h3></div>
           <button className="icon-button" onClick={onClose}><X size={18} /></button>
@@ -4867,22 +4864,22 @@ function PalmSimilarityDialog({ onClose }: { onClose: () => void }) {
           <label className="check-field"><input type="checkbox" checked={different} onChange={(e) => setDifferent(e.target.checked)} /><span>Only different people</span></label>
           <Button icon={Search} onClick={() => void check()}>{busy ? "در حال بررسی..." : "Check similarity"}</Button>
         </div>
-        <div className="similar-results">
+        <div className="similar-results"><RecordActionScope>
           {pairs?.map((pair) => (
-            <div className="similar-pair" key={`${pair.left.id}-${pair.right.id}`}>
+            <div className="similar-pair selectable-record" key={`${pair.left.id}-${pair.right.id}`}>
               <IdentitySampleImage imageUrl={api.palmSampleImageUrl(pair.left.id)} alt="left palm" />
               <div><b>{pair.left.personName} / sample {pair.left.sampleNumber}</b><span>#{pair.left.personNumber}</span></div>
               <strong>{pair.similarity.toFixed(3)}</strong>
               <IdentitySampleImage imageUrl={api.palmSampleImageUrl(pair.right.id)} alt="right palm" />
               <div><b>{pair.right.personName} / sample {pair.right.sampleNumber}</b><span>#{pair.right.personNumber}</span></div>
-              <Button variant="soft" onClick={() => void merge(pair)}>ادغام در اولی</Button>
+              <RecordActions id={`${pair.left.id}:${pair.right.id}`} label={`${pair.right.personName} ← ${pair.left.personName}`}><Button variant="soft" onClick={() => void merge(pair)}>ادغام در اولی</Button></RecordActions>
             </div>
           ))}
           {pairs && !pairs.length && <Empty icon={CheckCircle2} title="جفت مشابهی پیدا نشد" text="threshold را کمتر کنید یا فیلتر افراد متفاوت را بردارید." />}
           {!pairs && <Empty icon={Hand} title="Similarity اجرا نشده" text="آستانه را انتخاب و Check را اجرا کنید." />}
-        </div>
-        <div className="modal-foot"><span>نمونه‌های کف دست</span><Button variant="ghost" onClick={onClose}>بستن</Button></div>
-      </section>
+        </RecordActionScope></div>
+        <div className="modal-foot"><span>نمونه‌های کف دست</span><ActionBar><Button variant="ghost" onClick={onClose}>بستن</Button></ActionBar></div>
+      <ActionBarOutlet /></ActionBarProvider></section>
     </div>
   );
 }
@@ -5131,9 +5128,9 @@ function Events() {
             <input className="toolbar-select event-date-input" type="date" value={deleteTo} onChange={(e) => setDeleteTo(e.target.value)} aria-label="تا تاریخ" />
           </>
         )}
-        <Button variant="danger" icon={Trash2} disabled={deleteEvents.isPending || Boolean(normalizedFilter) || !deletePreview || events.isPending || Boolean(events.error)} onClick={runDelete}>
+        <ActionBar><Button variant="danger" icon={Trash2} disabled={deleteEvents.isPending || Boolean(normalizedFilter) || !deletePreview || events.isPending || Boolean(events.error)} onClick={runDelete}>
           {deleteEvents.isPending ? "در حال حذف..." : deleteLabel[deleteMode]}
-        </Button>
+        </Button></ActionBar>
         {(deleteError || deleteNotice) && <small className={deleteError ? "event-delete-error" : "event-delete-notice"}>{deleteError || deleteNotice}</small>}
       </div>
     </div>
@@ -5336,9 +5333,9 @@ function EventPreview({ id, onDeleted }: { id: string; onDeleted?: (count: numbe
         {item.source.notificationSuppressed === true && <span><b>اعلان</b>به علت فاصلهٔ زمانی ارسال نشد؛ رکورد محفوظ است</span>}
         <span><b>Trigger</b>{item.recordKind === "Detection" ? "فقط ثبت تشخیص" : Boolean(item.trigger.matched) ? "matched" : "stored"}</span>
         <div className="event-record-meta-actions">
-          <Button variant="danger" icon={Trash2} disabled={deletion.isPending} onClick={removeRecord}>
+          <ActionBar><Button variant="danger" icon={Trash2} disabled={deletion.isPending} onClick={removeRecord}>
             {deletion.isPending ? "در حال حذف..." : "حذف این رکورد"}
-          </Button>
+          </Button></ActionBar>
           <Button
             variant="soft"
             icon={FileJson}
@@ -5397,6 +5394,15 @@ function Triggers() {
   const client = useQueryClient();
   const [selected, setSelected] = useState<TriggerDefinition>();
   const [view, setView] = useState<"triggers" | "scenarios">("triggers");
+  const triggerTab = useRef<HTMLButtonElement>(null);
+  const scenarioTab = useRef<HTMLButtonElement>(null);
+  const changeTabWithKeyboard = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const next = event.key === "Home" ? "triggers" : event.key === "End" ? "scenarios" : view === "triggers" ? "scenarios" : "triggers";
+    setView(next);
+    (next === "triggers" ? triggerTab : scenarioTab).current?.focus();
+  };
   const [search, setSearch] = useState("");
   const activeTrigger = selected ?? query.data?.items[0];
   const filteredTriggers = (query.data?.items ?? []).filter((trigger) =>
@@ -5423,32 +5429,27 @@ function Triggers() {
   });
   return (
     <div className="triggers-page">
-      <header className="trigger-page-head">
-        <div>
-          <h1>تریگرها و کلاینت‌ها</h1>
+      <header className="trigger-toolbar">
+        <div className="trigger-tabs" role="tablist" aria-label="تریگرها و کلاینت‌ها">
+          <button ref={triggerTab} id="triggers-tab" type="button" role="tab" aria-selected={view === "triggers"} aria-controls="triggers-panel"
+            tabIndex={view === "triggers" ? 0 : -1} onKeyDown={changeTabWithKeyboard} onClick={() => setView("triggers")}>
+            <BellRing size={16} /><span>تریگرها</span><span className="trigger-count">{query.data?.items.length ?? 0}</span>
+          </button>
+          <button ref={scenarioTab} id="scenarios-tab" type="button" role="tab" aria-selected={view === "scenarios"} aria-controls="scenarios-panel"
+            tabIndex={view === "scenarios" ? 0 : -1} onKeyDown={changeTabWithKeyboard} onClick={() => setView("scenarios")}>
+            <Radio size={16} /><span>سناریوها</span><span className="trigger-count">{settings.data?.service.historySubscription.profiles.length ?? 0}</span>
+          </button>
         </div>
         {view === "triggers" && (
-          <Button icon={Plus} onClick={() => { mutation.reset(); setSelected(blank()); }}>
+          <ActionBar><Button icon={Plus} onClick={() => { mutation.reset(); setSelected(blank()); }}>
             تریگر جدید
-          </Button>
+          </Button></ActionBar>
         )}
       </header>
-      <div className="trigger-view-switch" role="group" aria-label="بخش تنظیمات تریگر">
-        <button type="button" aria-pressed={view === "triggers"} onClick={() => setView("triggers")}>
-          <BellRing size={21} />
-          <span><b>تریگرهای کلاینت</b></span>
-          <span className="trigger-count">{query.data?.items.length ?? 0}</span>
-        </button>
-        <button type="button" aria-pressed={view === "scenarios"} onClick={() => setView("scenarios")}>
-          <Radio size={21} />
-          <span><b>سناریوهای تشکیل رخداد</b></span>
-          <span className="trigger-count">{settings.data?.service.historySubscription.profiles.length ?? 0}</span>
-        </button>
+      <div id="scenarios-panel" role="tabpanel" aria-labelledby="scenarios-tab" hidden={view !== "scenarios"}>
+        <ActionVisibility active={view === "scenarios"}><HistorySubscriptionEditor cameras={(cameras.data ?? []).filter((camera) => camera.enabled !== false)} /></ActionVisibility>
       </div>
-      <div hidden={view !== "scenarios"}>
-        <HistorySubscriptionEditor cameras={(cameras.data ?? []).filter((camera) => camera.enabled !== false)} />
-      </div>
-      <div hidden={view !== "triggers"}>
+      <div id="triggers-panel" role="tabpanel" aria-labelledby="triggers-tab" hidden={view !== "triggers"}>
       {(query.error || mutation.error || remove.error) && <ErrorBox message={(query.error ?? mutation.error ?? remove.error)?.message} />}
       {mutation.isSuccess && <div className="trigger-notice" role="status"><CheckCircle2 size={18} />تریگر ذخیره شد.</div>}
       <div className="triggers-layout">
@@ -5459,7 +5460,7 @@ function Triggers() {
             </div>
           </div>
           <label className="trigger-search">
-            <Search size={18} />
+            <Search size={15} />
             <input aria-label="جست‌وجوی تریگر" placeholder="جست‌وجوی تریگر..." value={search} onChange={(event) => setSearch(event.target.value)} />
           </label>
           <div className="trigger-list-items">
@@ -5498,7 +5499,7 @@ function Triggers() {
         </section>
         <section className="trigger-editor">
           {activeTrigger ? (
-            <TriggerEditor
+            <ActionVisibility active={view === "triggers"}><TriggerEditor
               trigger={activeTrigger}
               cameras={cameras.data ?? []}
               people={people.data ?? []}
@@ -5518,7 +5519,7 @@ function Triggers() {
                 })
               }
               onDelete={() => remove.mutate(activeTrigger.id)}
-            />
+            /></ActionVisibility>
           ) : (
             <div className="panel editor-placeholder">
               <BellRing size={35} />
@@ -5548,6 +5549,7 @@ function TriggerOption({ label, hint, checked, onChange }: {
 }
 
 function HistorySubscriptionEditor({ cameras }: { cameras: CameraStatus[] }) {
+  const confirmDelete = useConfirmDelete();
   const settings = useSettings();
   const client = useQueryClient();
   const [draft, setDraft] = useState<ClientSubscription>({ profiles: [] });
@@ -5610,12 +5612,12 @@ function HistorySubscriptionEditor({ cameras }: { cameras: CameraStatus[] }) {
     <section className="panel client-subscription-panel">
       <div className="panel-head trigger-section-head">
         <div>
-          <h3>سناریوهای تشکیل رخداد</h3>
+          <h3>سناریوها</h3>
         </div>
-        <div className="title-actions">
+        <ActionBar>
           <Button variant="soft" icon={Plus} onClick={addProfile}>سناریوی جدید</Button>
           <Button icon={Save} onClick={() => void save()} disabled={saving || !settings.data}>{saving ? "در حال ذخیره..." : "ذخیره سناریوها"}</Button>
-        </div>
+        </ActionBar>
       </div>
       {(settings.error || saveError) && <ErrorBox message={saveError || settings.error?.message} />}
       {saved && <div className="trigger-notice" role="status"><CheckCircle2 size={18} />سناریوها ذخیره شدند.</div>}
@@ -5624,7 +5626,7 @@ function HistorySubscriptionEditor({ cameras }: { cameras: CameraStatus[] }) {
         <div className="scenario-list" role="group" aria-label="انتخاب سناریو">
           {draft.profiles.map((profile) => (
             <button type="button" className={`scenario-list-item ${profile.id === activeId ? "active" : ""}`} key={profile.id} aria-pressed={profile.id === activeId} onClick={() => setActiveProfileId(profile.id)}>
-              <Radio size={18} />
+              <Radio size={16} />
               <span><b translate="no">{profile.name}</b><small translate="no">{cameraTitle(profile)}</small></span>
             </button>
           ))}
@@ -5635,7 +5637,7 @@ function HistorySubscriptionEditor({ cameras }: { cameras: CameraStatus[] }) {
           <div className="subscription-profile" key={profile.id}>
             <div className="subscription-profile-head">
               <div><h3 translate="no">{profile.name}</h3></div>
-              <Button variant="danger" icon={Trash2} onClick={() => removeProfile(profile.id)}>حذف سناریو</Button>
+              <ActionBar><Button variant="danger" icon={Trash2} onClick={async () => { if (await confirmDelete(`سناریو «${profile.name}» حذف شود؟`)) removeProfile(profile.id); }}>حذف سناریو</Button></ActionBar>
             </div>
             <section className="trigger-section">
               <h4>مشخصات و زمان‌بندی</h4>
@@ -5710,6 +5712,7 @@ function TriggerEditor({
   onSave: (trigger: TriggerDefinition) => void;
   onDelete: () => void;
 }) {
+  const confirmDelete = useConfirmDelete();
   const [draft, setDraft] = useState(trigger);
   useEffect(() => setDraft(trigger), [trigger]);
   const [testBusy, setTestBusy] = useState(false);
@@ -5787,11 +5790,12 @@ function TriggerEditor({
       </section>
       <section className="trigger-section">
         <h4>رخدادهای موردنیاز</h4>
+        <div className="trigger-scope-grid">
         <div className="trigger-scope">
           <b>سناریوهای موردنیاز کلاینت</b>
           <small>انتخاب خالی یعنی دریافت همهٔ سناریوهای کامل.</small>
           <div>{scenarios.map((scenario) => <label key={scenario.id} className="scope-chip"><input type="checkbox" checked={(draft.scenarioIds ?? []).includes(scenario.id)} onChange={() => update("scenarioIds", (draft.scenarioIds ?? []).includes(scenario.id) ? (draft.scenarioIds ?? []).filter(id => id !== scenario.id) : [...(draft.scenarioIds ?? []), scenario.id])} /><span translate="no">{scenario.name}</span></label>)}</div>
-          {!scenarios.length && <p>ابتدا در بخش سناریوهای تشکیل رخداد، یک سناریو تعریف کنید.</p>}
+          {!scenarios.length && <p>سناریویی تعریف نشده</p>}
         </div>
         <div className="trigger-scope">
           <b>محدودکردن به دوربین‌ها</b>
@@ -5799,10 +5803,11 @@ function TriggerEditor({
           <div>{cameras.map((camera) => <label key={camera.id} className="scope-chip"><input type="checkbox" checked={draft.cameraIds.includes(camera.id)} onChange={() => toggleCamera(camera.id)} /><span translate="no">{camera.name}</span></label>)}</div>
           {!cameras.length && <p>دوربینی تعریف نشده است.</p>}
         </div>
+        </div>
       </section>
       <section className="trigger-section">
         <h4>محتوای اعلان</h4>
-        <div className="trigger-options">{([['includePlate', 'اطلاعات پلاک'], ['includeFace', 'اطلاعات چهره'], ['includePalm', 'اطلاعات کف دست'], ['includeArtifacts', 'تصاویر']] as const).map(([key, label]) => <TriggerOption key={key} label={label} checked={draft[key] !== false} onChange={value => update(key, value)} />)}</div>
+        <div className="trigger-options trigger-payload-options">{([['includePlate', 'اطلاعات پلاک'], ['includeFace', 'اطلاعات چهره'], ['includePalm', 'اطلاعات کف دست'], ['includeArtifacts', 'تصاویر']] as const).map(([key, label]) => <TriggerOption key={key} label={label} checked={draft[key] !== false} onChange={value => update(key, value)} />)}</div>
       </section>
       <details className="trigger-section trigger-advanced" key={`filters-${trigger.id}`}>
         <summary><span><b>فیلترهای تکمیلی</b></span><span className="trigger-detail-state">{draft.kinds.length > 0 || draft.labelEquals || draft.plateTextEquals || draft.minimumConfidence != null || draft.identityId ? "دارای فیلتر" : "اختیاری"}</span><ChevronDown size={18} /></summary>
@@ -5896,19 +5901,19 @@ function TriggerEditor({
           <p translate="no">{testResult.reason}</p>
         </div>
       )}
-      <div className="form-actions">
-        <Button variant="danger" icon={Trash2} onClick={onDelete} disabled={busy || !exists}>
+      <ActionBar>
+        <Button variant="danger" icon={Trash2} onClick={async () => { if (await confirmDelete(`تریگر «${draft.name}» حذف شود؟`)) onDelete(); }} disabled={busy || !exists}>
           حذف تریگر
         </Button>
-        <div className="trigger-save-actions">
+        <>
           <Button variant="soft" icon={Play} title="تست شرط آخرین سناریوی کامل" onClick={() => void testTrigger()} disabled={testBusy || busy || !exists}>
             {!exists ? "ابتدا ذخیره کنید" : testBusy ? "در حال تست..." : "تست آخرین رخداد"}
           </Button>
           <Button icon={Save} onClick={() => onSave(draft)} disabled={busy}>
             {busy ? "در حال ذخیره..." : "ذخیره تریگر"}
           </Button>
-        </div>
-      </div>
+        </>
+      </ActionBar>
     </section>
   );
 }
@@ -6111,6 +6116,7 @@ function blankInvocation(): InvocationDefinition {
 }
 
 function Invocations() {
+  const confirmDelete = useConfirmDelete();
   const invocations = useInvocations();
   const cameras = useCameras();
   const logs = useInvocationLogs(undefined, 1000);
@@ -6141,7 +6147,7 @@ function Invocations() {
       setTestResult({ success: false, latestSequence: 0, method: "—", target: "—", error: error instanceof Error ? error.message : "خطا در اجرای تست" });
     } finally { setTestBusy(false); }
   };
-  const remove = async () => { if (!draft || isNew || !confirm("این فراخوانی حذف شود؟")) return; await api.deleteInvocation(draft.id); setDraft(undefined); setSelectedId(undefined); await client.invalidateQueries({ queryKey: keys.invocations }); };
+  const remove = async () => { if (!draft || isNew || !await confirmDelete("این فراخوانی حذف شود؟")) return; await api.deleteInvocation(draft.id); setDraft(undefined); setSelectedId(undefined); await client.invalidateQueries({ queryKey: keys.invocations }); };
   const addMapping = () => update({ mappings: [...(draft?.mappings ?? []), { target: "", source: "" }] });
   const patchMapping = (index: number, value: Partial<InvocationMapping>) => update({ mappings: (draft?.mappings ?? []).map((item, itemIndex) => itemIndex === index ? { ...item, ...value } : item) });
   const removeMapping = (index: number) => update({ mappings: (draft?.mappings ?? []).filter((_, itemIndex) => itemIndex !== index) });
@@ -6155,7 +6161,7 @@ function Invocations() {
       <PageHead title="فراخوانی‌ها"  />
       <div className="invocations-layout">
         <section className="panel invocation-list-panel">
-          <div className="panel-head compact"><div><h3>تعریف‌ها</h3><span>{items.length} فراخوانی</span></div><Button icon={Plus} onClick={() => { const item = blankInvocation(); setDraft(item); setSelectedId(item.id); setIsNew(true); }}>جدید</Button></div>
+          <div className="panel-head compact"><div><h3>تعریف‌ها</h3><span>{items.length} فراخوانی</span></div><ActionBar><Button icon={Plus} onClick={() => { const item = blankInvocation(); setDraft(item); setSelectedId(item.id); setIsNew(true); }}>جدید</Button></ActionBar></div>
           <div className="invocation-list">
             {items.map((item) => <button key={item.id} className={`invocation-row ${selectedId === item.id ? "selected" : ""}`} onClick={() => select(item)}><span className="invocation-type">{item.type === "Sql" ? "SQL" : "WEB"}</span><div><b>{item.name}</b><small>{item.workflowId ? `روند ${item.workflowId} · مرحله ${item.stepOrder}` : item.web.url || item.sql.commandText || "بدون مقصد"}</small></div><Badge tone={item.enabled ? "green" : "neutral"}>{item.enabled ? "فعال" : "خاموش"}</Badge></button>)}
             {!items.length && <Empty icon={Zap} title="فراخوانی تعریف نشده" text="برای شروع یک Web یا SQL بسازید." />}
@@ -6163,7 +6169,7 @@ function Invocations() {
         </section>
         <section className="panel invocation-editor">
           {!draft ? <Empty icon={Zap} title="یک مورد را انتخاب کنید"  /> : <>
-            <div className="panel-head"><div><h3>تعریف فراخوانی</h3></div><div className="head-actions"><Button variant="soft" icon={Play} onClick={testLatest} disabled={testBusy || isNew}>{testBusy ? "در حال تست..." : "تست آخرین رکورد"}</Button><Button variant="danger" onClick={remove}>حذف</Button><Button variant="primary" icon={Save} onClick={save} disabled={mutation.isPending}>ذخیره</Button></div></div>
+            <div className="panel-head"><div><h3>تعریف فراخوانی</h3></div><ActionBar><Button variant="soft" icon={Play} onClick={testLatest} disabled={testBusy || isNew}>{testBusy ? "در حال تست..." : "تست آخرین رکورد"}</Button><Button variant="danger" icon={Trash2} disabled={isNew || mutation.isPending} onClick={remove}>حذف فراخوانی</Button><Button variant="primary" icon={Save} onClick={save} disabled={mutation.isPending}>ذخیره</Button></ActionBar></div>
             <div className="invocation-form">
               {testResult && <div className={`invocation-test-result ${testResult.success ? "success" : "failure"}`}><Badge tone={testResult.success ? "green" : "red"}>{testResult.success ? "موفق" : "ناموفق"}</Badge><span>آخرین رکورد #{testResult.latestSequence}</span>{testResult.responseStatusCode !== undefined && <span>HTTP {testResult.responseStatusCode}</span>}<code>{testResult.error || testResult.responseBody || "بدون پاسخ متنی"}</code></div>}
               {testResult && !testResult.success && <div className="invocation-test-debug"><div><b>Request</b><code dir="ltr">{testResult.method} {testResult.target}</code></div><div><b>Payload</b><pre dir="ltr">{testResult.requestPayload || "بدون Payload"}</pre></div>{testResult.responseBody && <div><b>Response</b><pre dir="ltr">{testResult.responseBody}</pre></div>}</div>}
@@ -6179,7 +6185,7 @@ function Invocations() {
                 <h4>مقصد Web API</h4><div className="form-grid invocation-web-grid"><Field label="URL" wide><input dir="ltr" value={draft.web.url} onChange={(e) => updateWeb({ url: e.target.value })} placeholder="https://server/api/detections" /></Field><Field label="متد"><select value={draft.web.method} onChange={(e) => updateWeb({ method: e.target.value })}><option>POST</option><option>GET</option></select></Field><Field label="Content-Type"><select value={draft.web.contentType} onChange={(e) => updateWeb({ contentType: e.target.value })}><option>application/json</option><option>application/x-www-form-urlencoded</option></select></Field><Field label="احراز هویت"><select value={draft.web.authenticationType} onChange={(e) => updateWeb({ authenticationType: e.target.value })}><option>None</option><option>Bearer</option><option>ApiKey</option><option>Basic</option></select></Field><Field label="Token / مقدار"><input dir="ltr" type="password" value={draft.web.authenticationValue} onChange={(e) => updateWeb({ authenticationValue: e.target.value })} /></Field></div>
               </div> : <div className="invocation-destination"><h4>مقصد SQL</h4><div className="form-grid invocation-sql-grid"><Field label="Provider"><select value={draft.sql.provider} onChange={(e) => updateSql({ provider: e.target.value })}><option>Sqlite</option><option>SqlServer</option></select></Field><Field label="نوع دستور"><select value={draft.sql.commandType} onChange={(e) => updateSql({ commandType: e.target.value })}><option>Text</option><option>StoredProcedure</option></select></Field><Field label="Connection String" wide><input dir="ltr" value={draft.sql.connectionString} onChange={(e) => updateSql({ connectionString: e.target.value })} /></Field><Field label="دستور / نام Procedure" wide><textarea dir="ltr" rows={3} value={draft.sql.commandText} onChange={(e) => updateSql({ commandText: e.target.value })} placeholder="EXEC dbo.SaveDetection @plateNumber, @frameBase64" /></Field></div></div>}
               <div className="invocation-destination"><h4>فیلتر اجرا</h4><div className="camera-filter"><span>دوربین‌ها:</span>{(cameras.data ?? []).map((camera) => <label key={camera.id} className="scope-chip"><input type="checkbox" checked={draft.cameraIds.includes(camera.id)} onChange={() => toggleCamera(camera.id)} />{camera.name}</label>)}{!(cameras.data ?? []).length && <small>دوربینی پیدا نشد</small>}</div><div className="form-grid invocation-filter-grid"><Field label="فقط تریگر؟"><select value={draft.triggered === null || draft.triggered === undefined ? "all" : draft.triggered ? "yes" : "no"} onChange={(e) => update({ triggered: e.target.value === "all" ? null : e.target.value === "yes" })}><option value="all">همه رکوردها</option><option value="yes">فقط همراه تریگر</option><option value="no">فقط معمولی</option></select></Field><Field label="حداقل Confidence"><input type="number" min="0" max="100" value={draft.minimumConfidence ?? ""} onChange={(e) => update({ minimumConfidence: e.target.value === "" ? null : Number(e.target.value) })} /></Field><Field label="پلاک مشخص"><input dir="ltr" value={draft.plateTextEquals ?? ""} onChange={(e) => update({ plateTextEquals: e.target.value || null })} /></Field><Field label="نوع رخدادها"><InvocationEventTypeSelect value={draft.eventTypes} onChange={(eventTypes) => update({ eventTypes })} /></Field><Field label="شناسه تریگرها" hint="با کاما جدا کنید"><input dir="ltr" value={draft.triggerIds.join(", ")} onChange={(e) => update({ triggerIds: e.target.value.split(",").map((item) => item.trim()).filter(Boolean) })} /></Field></div></div>
-              <div className="invocation-destination"><div className="section-title-row"><div><h4>Mapping ورودی</h4></div><Button variant="soft" icon={Plus} onClick={addMapping}>فیلد</Button></div><div className="mapping-list">{draft.mappings.map((mapping, index) => <div className="mapping-row" key={`${index}-${mapping.target}`}><input dir="ltr" placeholder="فیلد مقصد" value={mapping.target} onChange={(e) => patchMapping(index, { target: e.target.value })} /><span>←</span><InvocationSourceSelect value={mapping.source} onChange={(source) => patchMapping(index, { source })} /><input placeholder="مقدار پیش‌فرض" value={mapping.defaultValue ?? ""} onChange={(e) => patchMapping(index, { defaultValue: e.target.value })} /><button className="icon-button" onClick={() => removeMapping(index)}><Trash2 size={15} /></button></div>)}</div></div>
+              <div className="invocation-destination"><div className="section-title-row"><div><h4>Mapping ورودی</h4></div><ActionBar><Button variant="soft" icon={Plus} onClick={addMapping}>فیلد</Button></ActionBar></div><div className="mapping-list"><RecordActionScope key={`${draft.id}:${draft.mappings.length}`}>{draft.mappings.map((mapping, index) => <div className="mapping-row selectable-record" key={index}><input dir="ltr" placeholder="فیلد مقصد" value={mapping.target} onChange={(e) => patchMapping(index, { target: e.target.value })} /><span>←</span><InvocationSourceSelect value={mapping.source} onChange={(source) => patchMapping(index, { source })} /><input placeholder="مقدار پیش‌فرض" value={mapping.defaultValue ?? ""} onChange={(e) => patchMapping(index, { defaultValue: e.target.value })} /><RecordActions id={String(index)} label={mapping.target || `Mapping ${index + 1}`}><Button variant="danger" icon={Trash2} onClick={async () => { if (await confirmDelete("فیلد انتخاب‌شده حذف شود؟")) removeMapping(index); }}>حذف فیلد</Button></RecordActions></div>)}</RecordActionScope></div></div>
               <div className="form-grid invocation-retry-grid"><Field label="Timeout (ثانیه)"><input type="number" min="1" value={draft.timeoutSeconds} onChange={(e) => update({ timeoutSeconds: Number(e.target.value) || 15 })} /></Field><Field label="تعداد Retry"><input type="number" min="0" value={draft.maxRetries} onChange={(e) => update({ maxRetries: Number(e.target.value) || 0 })} /></Field><Field label="فاصله Retry (ثانیه)"><input type="number" min="1" value={draft.retryDelaySeconds} onChange={(e) => update({ retryDelaySeconds: Number(e.target.value) || 30 })} /></Field></div>
             </div>
           </>}
@@ -6208,7 +6214,7 @@ function SettingsPage() {
     detection: SettingsResponse["detection"];
     service: ServiceSettings;
   }>();
-  const [tab, setTab] = useState<"runtime" | "security" | "capabilities">(
+  const [tab, setTab] = useState<"runtime" | "security" | "capabilities" | "database">(
     "runtime",
   );
   useEffect(() => {
@@ -6228,7 +6234,7 @@ function SettingsPage() {
       <PageHead
         title="تنظیمات سرویس"
         action={
-          <div className="title-actions">
+          tab !== "database" && <ActionBar>
             <Button
               variant="soft"
               icon={RefreshCw}
@@ -6249,10 +6255,13 @@ function SettingsPage() {
             >
               ذخیره همهٔ تنظیمات
             </Button>
-          </div>
+          </ActionBar>
         }
       />
       <div className="tab-bar settings-tabs">
+        <button className={tab === "database" ? "active" : ""} onClick={() => setTab("database")}>
+          <Database size={16} />نگهداری دیتابیس
+        </button>
         <button
           className={tab === "runtime" ? "active" : ""}
           onClick={() => setTab("runtime")}
@@ -6275,6 +6284,7 @@ function SettingsPage() {
           قابلیت و مدل
         </button>
       </div>
+      {tab === "database" && <DatabaseMaintenancePanel />}
       {tab === "runtime" && (
         <div className="settings-page-grid">
           <section className="panel">

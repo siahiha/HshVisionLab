@@ -16,6 +16,7 @@ public static class ServiceApi
 {
     public static void Map(WebApplication app)
     {
+        DatabaseMaintenanceApi.Map(app);
         app.MapGet("/", () => Results.Content(ServiceHealthPage.Render(), "text/html; charset=utf-8"));
         app.MapGet("/health/live", () => Results.Ok(new { status = "live", utc = DateTime.UtcNow }));
         app.MapGet("/health/ready", (DetectionRuntimeHost host) => host.IsReady && host.License.IsValid

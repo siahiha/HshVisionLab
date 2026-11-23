@@ -5,6 +5,22 @@ export type Language = "fa" | "en";
 const storageKey = "hsh-vision-language";
 
 const english: Record<string, string> = {
+  "حذف فراخوانی": "Delete invocation",
+  "حذف پردازش": "Delete processing task",
+  "حذف فیلد": "Delete field",
+  "افزودن شخص": "Add person",
+  "ثبت نام": "Save name",
+  "انتقال نمونه": "Move sample",
+  "افزودن تصویر": "Add image",
+  "فیلد انتخاب‌شده حذف شود؟": "Delete the selected field?",
+  "آخرین نقطهٔ ROI حذف شود؟": "Delete the last ROI point?",
+  "این فراخوانی حذف شود؟": "Delete this invocation?",
+  "این نمونهٔ پالم حذف شود؟": "Delete this palm sample?",
+  "این نمونه حذف شود؟": "Delete this sample?",
+  "این شخص و تمام نمونه‌های چهرهٔ او حذف شود؟": "Delete this person and their samples?",
+  "تریگرها": "Triggers",
+  "سناریوها": "Scenarios",
+  "نگهداری دیتابیس": "Database maintenance",
   "تکرار بر اساس هویت محور اصلی است؛ تغییر چهره یا موارد همراه، کولدون همان محور را دور نمی‌زند. موارد اجباری همچنان باید حاضر باشند. ۰ یعنی بدون محدودیت": "Repeat suppression uses the primary identity; changing a face or another companion does not bypass its cooldown. All required components must still be present. 0 means no limit",
   "نمای کلی": "Overview",
   "مدیریت دوربین‌ها": "Cameras",
@@ -861,6 +877,13 @@ const replacePhrases = (value: string, language: Language) => {
 
 function translateDynamic(key: string, language: Language): string | undefined {
   if (language === "en") {
+    const deletion = key.match(/^(تریگر|سناریو|دوربین|پردازش) «(.+)» حذف شود؟$/);
+    if (deletion) {
+      const types: Record<string, string> = { "تریگر": "trigger", "سناریو": "scenario", "دوربین": "camera", "پردازش": "processing task" };
+      return `Delete ${types[deletion[1]]} “${deletion[2]}”?`;
+    }
+    const plateDeletion = key.match(/^پلاک (.+) حذف شود؟$/);
+    if (plateDeletion) return `Delete plate “${plateDeletion[1]}”?`;
     if (key.startsWith("باز کردن ")) return `Open ${key.slice("باز کردن ".length)}`;
     if (key.startsWith("ROI فعال: ")) return `Active ROI: ${key.slice("ROI فعال: ".length)}`;
     if (key.startsWith("صفحهٔ ") && key.includes(" از ")) return key.replace("صفحهٔ ", "Page ").replace(" از ", " of ");

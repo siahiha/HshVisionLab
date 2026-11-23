@@ -80,7 +80,10 @@ public sealed class IdentityDatabase : IDisposable
         }.ToString());
         _connection.Open();
         using SqliteCommand pragma = _connection.CreateCommand();
-        pragma.CommandText = "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;";
+        pragma.CommandText = "SELECT COUNT(*) FROM sqlite_schema WHERE type='table';";
+        bool emptyDatabase = Convert.ToInt64(pragma.ExecuteScalar()) == 0;
+        pragma.CommandText = (emptyDatabase ? "PRAGMA auto_vacuum=INCREMENTAL;" : "") +
+            "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;";
         pragma.ExecuteNonQuery();
         EnsureSchema();
     }
