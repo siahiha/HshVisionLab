@@ -71,6 +71,9 @@ public sealed class InvocationDeliveryService : BackgroundService
     {
         InvocationDefinition? definition = _settings.Service.Invocations.FirstOrDefault(item => item.Id.Equals(invocationId, StringComparison.OrdinalIgnoreCase));
         if (definition is null) return null;
+        if (!ClientEventDelivery.IsNotification(envelope)) return null;
+        if (definition.TriggerIds.Count > 0)
+            envelope = ClientEventDelivery.Project(envelope, new ClientSubscription { TriggerIds = definition.TriggerIds }, _settings.Service.Triggers);
         InvocationExecutionResult result;
         string target = definition.Type.Equals("Sql", StringComparison.OrdinalIgnoreCase) ? definition.Sql.CommandText : definition.Web.Url;
         try
@@ -103,6 +106,8 @@ public sealed class InvocationDeliveryService : BackgroundService
             await LogSkippedAsync(job, definition, envelope, "Event did not match invocation filters.");
             return;
         }
+        if (definition.TriggerIds.Count > 0)
+            envelope = ClientEventDelivery.Project(envelope, new ClientSubscription { TriggerIds = definition.TriggerIds }, service.Triggers);
 
         if (definition.DependsOnPrevious && !string.IsNullOrWhiteSpace(definition.WorkflowId))
         {
@@ -366,6 +371,7 @@ public sealed class InvocationDeliveryService : BackgroundService
 
     private static bool Matches(InvocationDefinition definition, DetectionEventEnvelope envelope)
     {
+        if (!ClientEventDelivery.IsNotification(envelope)) return false;
         string cameraId = envelope.Source["cameraId"]?.GetValue<string>() ?? string.Empty;
         if (definition.CameraIds.Count > 0 && !definition.CameraIds.Any(item => item.Equals(cameraId, StringComparison.OrdinalIgnoreCase))) return false;
         if (definition.EventTypes.Count > 0 && !definition.EventTypes.Any(item => item.Equals(envelope.EventType, StringComparison.OrdinalIgnoreCase))) return false;

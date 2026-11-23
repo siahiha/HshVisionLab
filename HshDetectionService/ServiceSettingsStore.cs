@@ -37,6 +37,7 @@ public sealed class ServiceSettingsStore
             _service.Http.CorsOrigins ??= ["http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:5081", "http://localhost:5081"];
             _service.Security ??= new ServiceSecuritySettings();
             _service.Runtime ??= new ServiceRuntimeSettings();
+            _service.Runtime.MaxEventQueueLength = Math.Clamp(_service.Runtime.MaxEventQueueLength, 1, 8);
             _service.Association ??= new ServiceAssociationSettings();
             _service.Retention ??= new ServiceRetentionSettings();
             _service.HistorySubscription ??= new ClientSubscription();
@@ -92,6 +93,7 @@ public sealed class ServiceSettingsStore
             settings.Http.ListenUrls ??= ["http://127.0.0.1:5080"];
             settings.Http.CorsOrigins ??= ["http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:5081", "http://localhost:5081"];
             settings.Runtime ??= new ServiceRuntimeSettings();
+            settings.Runtime.MaxEventQueueLength = Math.Clamp(settings.Runtime.MaxEventQueueLength, 1, 8);
             settings.Association ??= new ServiceAssociationSettings();
             settings.Retention ??= new ServiceRetentionSettings();
             settings.HistorySubscription ??= new ClientSubscription();
@@ -150,6 +152,7 @@ public sealed class ServiceSettingsStore
             trigger.CameraIds ??= [];
             trigger.TaskIds ??= [];
             trigger.Kinds ??= [];
+            trigger.ScenarioIds ??= [];
             trigger.Actions ??= [];
             trigger.CooldownSeconds = Math.Clamp(trigger.CooldownSeconds, 0, 3600);
         }

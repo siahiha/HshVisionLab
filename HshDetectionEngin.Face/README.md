@@ -38,4 +38,4 @@ using var pipeline = new FacePipeline(
 
 ## رفتار UI/Runtime
 
-Overlay صورت حدود 2.5 ثانیه باقی می‌ماند. confidence پایین‌تر از `FaceConfidence` در بازهٔ تصویری ۱۰٪ مجاز قرمز است و وارد tracking، recognition یا history نمی‌شود؛ مقدار پذیرفته‌شده سبز است. ثبت history علاوه بر پذیرش detector، عبور از `FaceRecordConfidence` را نیز لازم دارد. رخداد همان Track تا 5 ثانیه و همان identity تا cooldown تنظیم‌شده دوباره ثبت نمی‌شود.
+Overlay صورت حدود 2.5 ثانیه باقی می‌ماند. confidence پایین‌تر از `FaceConfidence` در بازهٔ تصویری ۱۰٪ مجاز قرمز است و وارد tracking، recognition یا history نمی‌شود؛ مقدار پذیرفته‌شده سبز است. ثبت history علاوه بر پذیرش detector، عبور از `FaceRecordConfidence` را نیز لازم دارد. فاصلهٔ ثبت مجدد همان هویت از `EventCooldownSeconds` همان پردازش گرفته می‌شود؛ صفر محدودیت را خاموش می‌کند و انتهای دقیق بازه مجاز است. تغییر Track برای هویت ثابت محدودیت را دور نمی‌زند. در نبود هویت، Track در محدودهٔ session پردازش، ROI و آیتم پردازش استفاده می‌شود. تکرارهای حذف‌شده مبدأ زمان را جلو نمی‌برند و فاصلهٔ یک پردازش، سابقهٔ پردازش دیگر را پاک نمی‌کند.

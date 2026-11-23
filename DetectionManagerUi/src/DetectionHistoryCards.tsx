@@ -2,8 +2,9 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Hand, ImageOff, UserRound } from "lucide-react";
 import { serviceUrl } from "./api";
-import { compactDetectionMetric, detectionPreviews, detectionSummaries, detectionTimestamp } from "./detectionPresentation";
-import type { DetectionEvent } from "./types";
+import { compactDetectionMetric, detectionPreviews, detectionSummaries, detectionTimestamp, scenarioCardPresentation } from "./detectionPresentation";
+import type { ScenarioCardComponent, ScenarioCardPresentation } from "./detectionPresentation";
+import type { ClientSubscriptionProfile, DetectionEvent } from "./types";
 
 const text = (value: unknown, fallback = "") => typeof value === "string" && value.trim() ? value : fallback;
 type Hovered = { event: DetectionEvent; anchor: DOMRect };
@@ -30,15 +31,16 @@ function DetectionHoverDetails({ hovered, id, onEnter, onLeave }: {
     style={{ left: position?.left ?? 0, top: position?.top ?? 0, visibility: position ? "visible" : "hidden" }}
     onMouseEnter={onEnter} onMouseLeave={onLeave}>
     <div className="detection-hover-source">
-      <b>{text(event.source.cameraName, text(event.source.cameraId, "دوربین نامشخص"))}</b>
-      {text(event.source.roiName) && <span>{text(event.source.roiName)}</span>}
+      <b translate="no">{text(event.source.cameraName, text(event.source.cameraId, "دوربین نامشخص"))}</b>
+      {text(event.source.roiName) && <span translate="no">{text(event.source.roiName)}</span>}
       <time dateTime={event.occurredAtUtc}>{detectionTimestamp(event.occurredAtUtc)}</time>
-      {text(event.source.taskName) && <span>{text(event.source.taskName)}</span>}
+      {text(event.source.taskName) && <span translate="no">{text(event.source.taskName)}</span>}
+      {event.recordKind === "Scenario" && <span translate="no">{text(event.scenarioName, event.scenario)}</span>}
       {event.trigger.matched === true && <span className="detected-trigger">تریگر فعال</span>}
     </div>
     {detectionSummaries(event).map(detail => <section className={`detection-hover-component ${detail.kind}`} key={detail.kind}>
       <div className="detected-component-heading"><b>{detail.label}</b>{detail.trackId !== undefined && <span dir="ltr">Track #{detail.trackId}</span>}</div>
-      <b className="detection-hover-value" dir={detail.kind === "plate" ? "ltr" : "auto"}>{detail.value}</b>
+      <b className="detection-hover-value" translate="no" dir={detail.kind === "plate" ? "ltr" : "auto"}>{detail.value}</b>
       {detail.status && <span className={`detected-component-status ${detail.tone}`}>{detail.status}</span>}
       <dl className="detected-component-metrics">{detail.metrics.map(metric => <div key={metric.label}><dt>{metric.label}</dt><dd dir="auto">{metric.value}</dd></div>)}</dl>
       {detail.color && <div className="detected-component-color"><span>رنگ خودرو</span><b>{detail.color.swatch && <i style={{ backgroundColor: detail.color.swatch }} aria-hidden="true" />}{detail.color.value}</b>{detail.color.score && <small dir="ltr">{detail.color.score}</small>}{detail.color.reason && <span className="detection-hover-reason">{detail.color.reason}</span>}</div>}
@@ -46,7 +48,35 @@ function DetectionHoverDetails({ hovered, id, onEnter, onLeave }: {
   </div>, document.body);
 }
 
-export function DetectionHistoryCards({ events, onOpenEvent }: { events: DetectionEvent[]; onOpenEvent: (eventId: string) => void }) {
+function ScenarioImage({ component }: { component: ScenarioCardComponent }) {
+  const { summary, preview } = component;
+  return preview ? <img src={serviceUrl(preview.artifact.downloadUrl)} alt={summary.label} loading="lazy" decoding="async" />
+    : summary.kind === "face" ? <UserRound size={28} /> : summary.kind === "palm" ? <Hand size={28} /> : <ImageOff size={28} />;
+}
+
+function ScenarioCardContent({ presentation }: { presentation: ScenarioCardPresentation }) {
+  const { primary, secondary, details } = presentation;
+  return <>
+    <div className={`detected-scenario-media ${primary.summary.kind}`}>
+      <div className={`detected-scenario-primary ${primary.summary.kind}`}><ScenarioImage component={primary} /></div>
+      {!!secondary.length && <div className="detected-scenario-overlays">
+        {secondary.map(component => <div key={component.summary.kind}
+          className={`detected-scenario-thumbnail ${component.summary.kind}${component.required ? " required" : ""}`}
+          title={`${component.summary.label} · ${component.required ? "اجباری" : "تکمیلی"}`}>
+          <ScenarioImage component={component} />
+          <span>{component.summary.label}</span>
+        </div>)}
+      </div>}
+    </div>
+    <div className="detected-scenario-details">
+      {details.map(detail => <div className={`detected-scenario-result ${detail.kind}`} key={detail.kind}>
+        <b translate="no" dir={detail.kind === "plate" ? "ltr" : "auto"}>{detail.value}</b>
+      </div>)}
+    </div>
+  </>;
+}
+
+export function DetectionHistoryCards({ events, profiles = [], onOpenEvent }: { events: DetectionEvent[]; profiles?: ClientSubscriptionProfile[]; onOpenEvent: (eventId: string) => void }) {
   const [hovered, setHovered] = useState<Hovered>();
   const closeTimer = useRef<ReturnType<typeof setTimeout>>();
   const tooltipId = useId();
@@ -69,16 +99,19 @@ export function DetectionHistoryCards({ events, onOpenEvent }: { events: Detecti
     <div className="detected-events-list" onScroll={close}>
       {events.map(event => {
         const details = detectionSummaries(event), previews = detectionPreviews(event);
+        const scenarioCard = event.recordKind === "Scenario"
+          ? scenarioCardPresentation(event, profiles.find(profile => profile.id === event.scenarioId)) : undefined;
         const camera = text(event.source.cameraName, text(event.source.cameraId, "دوربین نامشخص"));
-        return <button className="detected-event-card compact" key={event.eventId}
+        return <button className={`detected-event-card ${scenarioCard ? "scenario" : "compact"}`} key={event.eventId}
           onClick={() => { close(); onOpenEvent(event.eventId); }}
           onPointerEnter={e => { if (e.pointerType === "mouse") show(event, e.currentTarget); }} onPointerLeave={scheduleClose}
           onFocus={e => show(event, e.currentTarget)} onBlur={close}
           onKeyDown={e => { if (e.key === "Escape") close(); }}
           aria-describedby={hovered?.event.eventId === event.eventId ? tooltipId : undefined}
           aria-label={`${camera}، ${details.map(detail => `${detail.label}: ${detail.value}`).join("، ")}`}>
-          <div className="detected-event-camera" title={camera}>{camera}</div>
-          {details.map(detail => {
+          <div className="detected-event-camera" translate="no" title={camera}>{camera}</div>
+          {event.recordKind === "Scenario" && <div className="detected-event-scenario" translate="no" title={text(event.scenarioName, event.scenario)}>{text(event.scenarioName, event.scenario)}</div>}
+          {scenarioCard ? <ScenarioCardContent presentation={scenarioCard} /> : details.map(detail => {
             const preview = previews.find(p => p.kind === detail.kind) ?? (details.length === 1 ? previews.find(p => !p.kind) : undefined);
             const metric = compactDetectionMetric(detail);
             return <div className={`detected-compact-component ${detail.kind}`} key={detail.kind}>
@@ -88,7 +121,7 @@ export function DetectionHistoryCards({ events, onOpenEvent }: { events: Detecti
               </div>
               <div className="detected-compact-result">
                 <span className="detected-compact-kind">{detail.label}</span>
-                <b className="detected-compact-value" dir={detail.kind === "plate" ? "ltr" : "auto"}>{detail.value}</b>
+                <b className="detected-compact-value" translate="no" dir={detail.kind === "plate" ? "ltr" : "auto"}>{detail.value}</b>
                 <span className="detected-compact-confidence"><span>{metric.label}</span><b dir="ltr">{metric.value}</b></span>
               </div>
             </div>;

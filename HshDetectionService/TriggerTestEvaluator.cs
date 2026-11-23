@@ -31,12 +31,21 @@ public static class TriggerTestEvaluator
             .ToList();
 
         if (!trigger.Enabled) failures.Add("Trigger is disabled.");
+        if (envelope.RecordKind != "Scenario") failures.Add("Only a completed scenario can notify a client.");
+        if (trigger.ScenarioIds.Count > 0 && !trigger.ScenarioIds.Contains(envelope.ScenarioId ?? "", StringComparer.OrdinalIgnoreCase))
+            failures.Add("Scenario does not match the trigger scope.");
         if (trigger.CameraIds.Count > 0 && !trigger.CameraIds.Contains(cameraId, StringComparer.OrdinalIgnoreCase))
             failures.Add("Camera does not match the trigger scope.");
         if (trigger.TaskIds.Count > 0 && !TaskMatches(trigger, envelope))
             failures.Add("Task does not match the trigger scope.");
         if (trigger.Kinds.Count > 0 && relevant.Count == 0)
             failures.Add("No detection component matches the trigger kind.");
+        if (trigger.Kinds.Any(kind => IsPlateFaceKind(kind) || IsPlateFacePalmKind(kind)) &&
+            (!envelope.Components.ContainsKey("plate") || !envelope.Components.ContainsKey("face")))
+            failures.Add("Both plate and face are required.");
+        if (trigger.Kinds.Any(kind => IsPlatePalmKind(kind) || IsPlateFacePalmKind(kind)) &&
+            (!envelope.Components.ContainsKey("plate") || !envelope.Components.ContainsKey("palm")))
+            failures.Add("Both plate and palm are required.");
         if (!string.IsNullOrWhiteSpace(trigger.LabelEquals) &&
             !relevant.Any(component => EqualsIgnoreCase(Text(component.Value, "label"), trigger.LabelEquals)))
             failures.Add("Label does not match.");
@@ -117,8 +126,6 @@ public static class TriggerTestEvaluator
 
     private static bool IsPalmKind(string value) =>
         value.Equals("PalmRecognition", StringComparison.OrdinalIgnoreCase) ||
-        value.Equals("PalmRecognized", StringComparison.OrdinalIgnoreCase) ||
-        value.Equals("PalmUnknown", StringComparison.OrdinalIgnoreCase) ||
         value.Equals("Palm", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsPlateFaceKind(string value) =>

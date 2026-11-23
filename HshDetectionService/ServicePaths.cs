@@ -2,13 +2,13 @@ namespace HshDetectionService;
 
 public sealed class ServicePaths
 {
-    public ServicePaths()
+    public ServicePaths(string? root = null)
     {
         // Keep all service-owned state beside the service executable.  Using
         // AppContext.BaseDirectory also makes the path independent of the
         // Windows service working directory (which may be System32 or another
         // location when the service is started by SCM).
-        Root = Path.GetFullPath(AppContext.BaseDirectory);
+        Root = Path.GetFullPath(root ?? AppContext.BaseDirectory);
 
         ConfigDirectory = Path.Combine(Root, "config");
         DatabaseDirectory = Path.Combine(Root, "database");

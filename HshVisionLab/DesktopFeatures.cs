@@ -23,6 +23,7 @@ public sealed class DesktopEventRecord
     public string Label { get; set; } = string.Empty;
     public string? PlateText { get; set; }
     public string? Identity { get; set; }
+    public string? RepeatIdentity { get; set; }
     public float Confidence { get; set; }
     public DateTime OccurredAtUtc { get; set; } = DateTime.UtcNow;
     public string? CropPath { get; set; }
@@ -33,6 +34,43 @@ public sealed class DesktopEventRecord
     public bool IsStaging { get; set; }
     public bool TriggerMatched { get; set; }
     public List<string> TriggerIds { get; set; } = [];
+    public bool TriggersEvaluated { get; set; }
+}
+
+internal static class DesktopRepeatPolicy
+{
+    public static string TriggerKey(DesktopEventRecord record)
+    {
+        bool hasIdentity = record.Scenario.Contains("Face", StringComparison.OrdinalIgnoreCase) ||
+            record.Scenario.Contains("Palm", StringComparison.OrdinalIgnoreCase);
+        string plate = record.PlateText ?? (record.Scenario.Equals("Plate", StringComparison.OrdinalIgnoreCase) ? record.Label : "");
+        string identity = hasIdentity ? Identity(record) : "";
+        return JsonSerializer.Serialize(new[] { record.CameraId, string.IsNullOrWhiteSpace(record.RoiId) ? record.RoiName : record.RoiId,
+            record.Scenario, plate, identity }.Select(value => value.Trim().ToUpperInvariant()));
+    }
+
+    public static string Identity(DesktopEventRecord record) =>
+        !string.IsNullOrWhiteSpace(record.RepeatIdentity) ? record.RepeatIdentity :
+        PayloadIdentity(record.PayloadJson) ?? (!string.IsNullOrWhiteSpace(record.Identity) ? record.Identity : record.Id);
+
+    // Older persisted records already contain the processing identity in their
+    // payload, even though the public Identity field contains a display name.
+    private static string? PayloadIdentity(string json, int depth = 0)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return null;
+            if (root.TryGetProperty("metadata", out var metadata) && metadata.ValueKind == JsonValueKind.Object &&
+                metadata.TryGetProperty("IdentityId", out var identity) && identity.ValueKind == JsonValueKind.String &&
+                !string.IsNullOrWhiteSpace(identity.GetString())) return identity.GetString();
+            if (depth < 2 && root.TryGetProperty("identity", out var nested) && nested.ValueKind == JsonValueKind.String)
+                return PayloadIdentity(nested.GetString()!, depth + 1);
+        }
+        catch (JsonException) { }
+        return null;
+    }
 }
 
 public sealed class DesktopHistorySubscription
@@ -261,13 +299,16 @@ public sealed class DesktopEventStore
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
     private readonly object _gate = new();
-    private readonly string _recordsPath = Path.Combine(AppContext.BaseDirectory, "desktop-events.json");
-    private readonly string _artifactDirectory = Path.Combine(AppContext.BaseDirectory, "desktop-event-artifacts");
+    private readonly string _recordsPath;
+    private readonly string _artifactDirectory;
     private List<DesktopEventRecord> _records;
     private long _nextSequence;
 
-    public DesktopEventStore()
+    public DesktopEventStore(string? dataDirectory = null)
     {
+        string root = dataDirectory ?? AppContext.BaseDirectory;
+        _recordsPath = Path.Combine(root, "desktop-events.json");
+        _artifactDirectory = Path.Combine(root, "desktop-event-artifacts");
         _records = LoadList(_recordsPath);
         _nextSequence = _records.Count == 0 ? 0 : _records.Max(item => item.Sequence);
         Directory.CreateDirectory(_artifactDirectory);
@@ -326,7 +367,8 @@ public sealed class DesktopEventStore
         int associationAgeMs = 0,
         bool isStaging = false,
         Bitmap? secondaryCrop = null,
-        string displayAxis = "Auto")
+        string displayAxis = "Auto",
+        string? repeatIdentity = null)
     {
         lock (_gate)
         {
@@ -343,6 +385,7 @@ public sealed class DesktopEventStore
                 Label = label,
                 PlateText = plateText,
                 Identity = identity,
+                RepeatIdentity = repeatIdentity,
                 Confidence = confidence,
                 OccurredAtUtc = occurredAt.ToUniversalTime(),
                 PayloadJson = JsonSerializer.Serialize(payload, JsonOptions),
@@ -372,12 +415,41 @@ public sealed class DesktopEventStore
         {
             return _records.Any(item => item.CameraId.Equals(candidate.CameraId, StringComparison.OrdinalIgnoreCase) &&
                 !item.IsStaging &&
-                item.OccurredAtUtc >= since &&
+                item.OccurredAtUtc > since &&
                 item.OccurredAtUtc <= candidate.OccurredAtUtc &&
                 (candidatePlate is not null
                     ? string.Equals(GetPlateCooldownKey(item), candidatePlate, StringComparison.OrdinalIgnoreCase)
                     : item.Scenario.Equals(candidate.Scenario, StringComparison.OrdinalIgnoreCase) &&
                       item.Label.Equals(candidate.Label, StringComparison.OrdinalIgnoreCase)));
+        }
+    }
+
+    public bool IsTriggerEligible(DesktopTriggerDefinition trigger, DesktopEventRecord record)
+    {
+        if (trigger.CooldownSeconds <= 0) return true;
+        string key = DesktopRepeatPolicy.TriggerKey(record);
+        DateTime since = record.OccurredAtUtc.AddSeconds(-Math.Clamp(trigger.CooldownSeconds, 0, 3600));
+        lock (_gate)
+            return !_records.Any(item => item.Id != record.Id && !item.IsStaging &&
+                item.OccurredAtUtc > since &&
+                item.TriggerIds.Contains(trigger.Id, StringComparer.OrdinalIgnoreCase) &&
+                DesktopRepeatPolicy.TriggerKey(item) == key);
+    }
+
+    public IReadOnlyList<DesktopTriggerDefinition>? ApplyTriggerCooldowns(DesktopEventRecord record, IReadOnlyList<DesktopTriggerDefinition> candidates)
+    {
+        lock (_gate)
+        {
+            // Evaluate and persist as one operation across camera callbacks. Only
+            // successful matches count; suppressed repeats do not extend the clock.
+            var persisted = _records.FirstOrDefault(item => item.Id == record.Id);
+            if (persisted is null || persisted.TriggersEvaluated || persisted.TriggerIds.Count > 0) return null;
+            var matched = candidates.Where(trigger => IsTriggerEligible(trigger, record)).ToArray();
+            record.TriggerIds = matched.Select(trigger => trigger.Id).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            record.TriggerMatched = matched.Length > 0;
+            record.TriggersEvaluated = true;
+            Update(record);
+            return matched;
         }
     }
 
@@ -433,6 +505,7 @@ public sealed class DesktopEventStore
                 Label = label,
                 PlateText = plateText,
                 Identity = identityValue,
+                RepeatIdentity = DesktopRepeatPolicy.Identity(identity),
                 Confidence = Math.Min(plate.Confidence, identity.Confidence),
                 OccurredAtUtc = occurredAtUtc,
                 PayloadJson = JsonSerializer.Serialize(new { plate = plate.PayloadJson, identity = identity.PayloadJson, associationWindowMs = maxWindowMs }, JsonOptions)
@@ -451,7 +524,7 @@ public sealed class DesktopEventStore
             bool showFaceThumbnail = !facePrimary && plateCrop is not null && identityCrop is not null && pairScenario.Equals("PlateFace", StringComparison.OrdinalIgnoreCase);
             using Bitmap? secondaryCrop = showFaceThumbnail ? identityCrop : null;
             using Bitmap? frame = LoadImage(current.FullFramePath) ?? LoadImage(other.FullFramePath);
-            DesktopEventRecord association = Append(current.CameraId, current.CameraName, current.RoiName, pairEvent, pairScenario, label, plateText, identityValue, associationCandidate.Confidence, occurredAtUtc, crop, frame, new { plate = plate.PayloadJson, identity = identity.PayloadJson, associationWindowMs = maxWindowMs }, current.RoiId, decision.IncludeArtifacts, associationAgeMs, displayAxis: decision.DisplayAxis, secondaryCrop: secondaryCrop);
+            DesktopEventRecord association = Append(current.CameraId, current.CameraName, current.RoiName, pairEvent, pairScenario, label, plateText, identityValue, associationCandidate.Confidence, occurredAtUtc, crop, frame, new { plate = plate.PayloadJson, identity = identity.PayloadJson, associationWindowMs = maxWindowMs }, current.RoiId, decision.IncludeArtifacts, associationAgeMs, displayAxis: decision.DisplayAxis, secondaryCrop: secondaryCrop, repeatIdentity: associationCandidate.RepeatIdentity);
             RemoveStaging(current, other);
             return association;
         }
@@ -572,13 +645,17 @@ public sealed class DesktopAutomationStore
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
     private readonly object _gate = new();
-    private readonly string _settingsPath = Path.Combine(AppContext.BaseDirectory, "desktop-automation.json");
-    private readonly string _logsPath = Path.Combine(AppContext.BaseDirectory, "desktop-invocation-logs.json");
+    private readonly string _settingsPath;
+    private readonly string _logsPath;
     public DesktopAutomationSettings Settings { get; private set; }
     public List<DesktopInvocationLog> Logs { get; private set; }
 
-    public DesktopAutomationStore()
+    public DesktopAutomationStore(string? dataDirectory = null)
     {
+        string root = dataDirectory ?? AppContext.BaseDirectory;
+        _settingsPath = Path.Combine(root, "desktop-automation.json");
+        _logsPath = Path.Combine(root, "desktop-invocation-logs.json");
+        Directory.CreateDirectory(root);
         Settings = Load<DesktopAutomationSettings>(_settingsPath) ?? new DesktopAutomationSettings();
         Settings.HistorySubscription ??= new DesktopHistorySubscription();
         Settings.HistorySubscription.Profiles ??= [];
@@ -645,8 +722,6 @@ public sealed class DesktopAutomationEngine : IDisposable
     private readonly DesktopAutomationStore _store;
     private readonly DesktopEventStore _events;
     private readonly HttpClient _http = new();
-    private readonly object _cooldownGate = new();
-    private readonly Dictionary<string, DateTime> _triggerTimes = new(StringComparer.OrdinalIgnoreCase);
     private bool _disposed;
 
     public event Action<string, bool>? StatusChanged;
@@ -659,19 +734,15 @@ public sealed class DesktopAutomationEngine : IDisposable
         _http.Timeout = TimeSpan.FromSeconds(15);
     }
 
-    public bool HasEnabledTriggerMatch(DesktopEventRecord record) =>
-        _store.Settings.Triggers.Any(trigger => Matches(trigger, record));
+    public bool HasEligibleTriggerMatch(DesktopEventRecord record) =>
+        _store.Settings.Triggers.Any(trigger => Matches(trigger, record) && _events.IsTriggerEligible(trigger, record));
 
     public void Process(DesktopEventRecord record)
     {
         if (_disposed) return;
-        DesktopTriggerDefinition[] matched = _store.Settings.Triggers
-            .Where(trigger => Matches(trigger, record))
-            .Where(trigger => IsOutsideCooldown(trigger, record))
-            .ToArray();
-        record.TriggerIds.AddRange(matched.Select(item => item.Id));
-        record.TriggerMatched = matched.Length > 0;
-        _events.Update(record);
+        IReadOnlyList<DesktopTriggerDefinition>? matched = _events.ApplyTriggerCooldowns(record,
+            _store.Settings.Triggers.Where(trigger => Matches(trigger, record)).ToArray());
+        if (matched is null) return;
 
         foreach (DesktopTriggerDefinition trigger in matched)
         {
@@ -761,18 +832,6 @@ public sealed class DesktopAutomationEngine : IDisposable
                 if (attempt < attempts) await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, definition.RetryDelaySeconds))).ConfigureAwait(false);
                 else StatusChanged?.Invoke($"Invocation '{definition.Name}' failed: {ex.Message}", true);
             }
-        }
-    }
-
-    private bool IsOutsideCooldown(DesktopTriggerDefinition trigger, DesktopEventRecord record)
-    {
-        if (trigger.CooldownSeconds <= 0) return true;
-        string key = $"{trigger.Id}:{record.CameraId}:{record.Label}:{record.Identity}";
-        lock (_cooldownGate)
-        {
-            if (_triggerTimes.TryGetValue(key, out DateTime previous) && record.OccurredAtUtc - previous < TimeSpan.FromSeconds(trigger.CooldownSeconds)) return false;
-            _triggerTimes[key] = record.OccurredAtUtc;
-            return true;
         }
     }
 

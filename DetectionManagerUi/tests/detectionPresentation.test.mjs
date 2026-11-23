@@ -5,7 +5,7 @@ import ts from "typescript";
 
 const source = await readFile(new URL("../src/detectionPresentation.ts", import.meta.url), "utf8");
 const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } });
-const { detectionSummaries, detectionPreviews, detectionPercent, detectionTimestamp, compactDetectionMetric } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`);
+const { detectionSummaries, detectionPreviews, detectionPercent, detectionTimestamp, compactDetectionMetric, scenarioCardPresentation } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`);
 const event = (components, artifacts = []) => ({ components, artifacts, source: {}, trigger: {}, occurredAtUtc: "2026-11-20T11:00:01Z" });
 const artifact = (type, id = type) => ({ type, artifactId: id, downloadUrl: `/artifacts/${id}` });
 
@@ -109,4 +109,55 @@ test("associated face and palm rows use their own recognition scores", () => {
     face: { confidence: .99, recognitionStatus: "Matched", recognition: { name: "شخص نمونه", similarity: .72 } },
     palm: { confidence: .91, recognitionStatus: "Unknown", recognition: { isUnknown: true } } }));
   assert.deepEqual(summaries.map(summary => compactDetectionMetric(summary).value), ["63%", "72%", "91%"]);
+});
+
+test("plate trigger card presents plate first with a face overlay and mandatory person's name beneath", () => {
+  const input = { ...event({ plate: { plateText: "۱۲ب۳۴۵۶۷" },
+    face: { recognitionStatus: "Matched", recognition: { name: "علی رضایی" } },
+    palm: { recognitionStatus: "Matched", recognition: { name: "اطلاعات تکمیلی" } } },
+    [artifact("PlateCrop"), artifact("FaceAlignedCrop"), artifact("PalmCrop")]),
+    source: { primaryKind: "plate", requiredKinds: ["face", "plate"] } };
+  const before = JSON.stringify(input);
+  const card = scenarioCardPresentation(input);
+  assert.equal(card.primary.summary.kind, "plate");
+  assert.equal(card.primary.preview.artifact.type, "PlateCrop");
+  assert.deepEqual(card.secondary.map(item => [item.summary.kind, item.required]), [["face", true], ["palm", false]]);
+  assert.deepEqual(card.details.map(item => item.value), ["۱۲ب۳۴۵۶۷", "علی رضایی"]);
+  assert.equal(JSON.stringify(input), before);
+});
+
+test("face-axis trigger never lets a supplementary plate become the primary image", () => {
+  const input = { ...event({ plate: { plateText: "TEST" }, face: { recognition: { name: "شخص اصلی" } } },
+    [artifact("PlateCrop"), artifact("FaceAlignedCrop")]), source: { primaryKind: "face", requiredKinds: ["face"] } };
+  const card = scenarioCardPresentation(input, { mode: "Plate", plateRequired: true });
+  assert.equal(card.primary.summary.kind, "face");
+  assert.equal(card.primary.preview.artifact.type, "FaceAlignedCrop");
+  assert.equal(card.secondary[0].summary.kind, "plate");
+  assert.deepEqual(card.details.map(item => item.value), ["شخص اصلی"]);
+});
+
+test("older trigger cards resolve their axis from their matching profile and retain stored requirements", () => {
+  const input = { ...event({ plate: {}, face: {}, palm: {} }), source: { requiredKinds: ["face", "palm"] } };
+  const card = scenarioCardPresentation(input, { mode: "KnownPalm", plateRequired: true });
+  assert.equal(card.primary.summary.kind, "palm");
+  assert.deepEqual(card.details.map(item => item.kind), ["palm", "face"]);
+  assert.equal(card.secondary.find(item => item.summary.kind === "plate").required, false);
+});
+
+test("missing primary crop stays a placeholder rather than borrowing a secondary face image", () => {
+  const input = { ...event({ plate: {}, face: {} }, [artifact("DetectionCrop")]),
+    source: { primaryKind: "plate", requiredKinds: ["plate", "face"] } };
+  const card = scenarioCardPresentation(input);
+  assert.equal(card.primary.summary.kind, "plate");
+  assert.equal(card.primary.preview, undefined);
+  assert.equal(card.secondary[0].preview.artifact.type, "DetectionCrop");
+});
+
+test("generic scenarios choose a required primary first and tolerate empty or absent metadata", () => {
+  const input = { ...event({ plate: {}, face: {} }), source: { requiredKinds: ["face"] } };
+  assert.equal(scenarioCardPresentation(input).primary.summary.kind, "face");
+  assert.equal(scenarioCardPresentation(event({})), undefined);
+  const withoutRequirement = scenarioCardPresentation({ ...input, source: { requiredKinds: [] } });
+  assert.deepEqual(withoutRequirement.details.map(item => item.kind), ["plate"]);
+  assert.equal(withoutRequirement.secondary[0].required, false);
 });

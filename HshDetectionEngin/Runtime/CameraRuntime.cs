@@ -21,6 +21,7 @@ public class CameraRuntime : IDisposable
     private const float OverlayMaxFontSize = 28f;
 
     public CameraSettings Settings { get; }
+    public string TrackingSessionId { get; private set; } = Guid.NewGuid().ToString("N");
     public IFrameSource FrameSource { get; }
     private readonly CameraPipelineCoordinator _pipelineCoordinator;
     private TrackingCompletionWorker? _completionWorker;
@@ -60,7 +61,7 @@ public class CameraRuntime : IDisposable
     private readonly object _overlayGate = new();
     private readonly Dictionary<AnalysisKind, PlateOverlayInfo> _plateOverlay = new();
     private readonly Dictionary<AnalysisKind, AnalysisOverlayInfo> _analysisOverlay = new();
-    private readonly Dictionary<string, DateTime> _analysisHistoryTimes = new();
+    private readonly ProcessingHistoryCooldown _historyCooldown = new();
     private readonly object _historyGate = new();
     private readonly List<HistoryItem> _history = [];
     private readonly object _analysisHistoryGate = new();
@@ -107,7 +108,6 @@ public class CameraRuntime : IDisposable
         _completionWorker?.Invalidate();
         DateTime? from = fromUtc?.ToUniversalTime();
         DateTime? to = toUtc?.ToUniversalTime();
-        bool clearAll = !from.HasValue && !to.HasValue;
 
         lock (_historyGate)
         {
@@ -123,10 +123,7 @@ public class CameraRuntime : IDisposable
             _analysisHistory.RemoveAll(item => IsInRange(item.Timestamp, from, to));
         }
 
-        if (clearAll)
-        {
-            lock (_overlayGate) _analysisHistoryTimes.Clear();
-        }
+        _historyCooldown.Clear(from, to);
 
         CameraHistoryArchive.Remove(Settings.Id, from, to);
     }
@@ -472,7 +469,10 @@ public class CameraRuntime : IDisposable
     }
 
     private void RebuildRoiPipelines()
-        => _pipelineCoordinator.Rebuild();
+    {
+        _pipelineCoordinator.Rebuild();
+        TrackingSessionId = Guid.NewGuid().ToString("N");
+    }
 
     public void UpdateFromSettings()
     {
@@ -782,12 +782,33 @@ public class CameraRuntime : IDisposable
             ? new MCvScalar(0, 220, 0)
             : new MCvScalar(0, 0, 255);
 
-    private static int GetAnalysisEventCooldownSeconds(AnalysisDetection detection)
+    private static int GetHistoryEventCooldownSeconds(AnalysisDetection detection)
     {
-        string key = detection.Kind == AnalysisKind.Palm ? "PalmEventCooldownSeconds" : "FaceEventCooldownSeconds";
+        if (detection.Metadata?.TryGetValue("HistoryEventCooldownSeconds", out object? configured) == true)
+            return Math.Clamp(Convert.ToInt32(configured, System.Globalization.CultureInfo.InvariantCulture), 0, 3600);
+        string key = detection.Kind switch
+        {
+            AnalysisKind.Plate => "PlateEventCooldownSeconds",
+            AnalysisKind.Palm => "PalmEventCooldownSeconds",
+            _ => "FaceEventCooldownSeconds"
+        };
         return detection.Metadata?.TryGetValue(key, out object? value) == true
             ? Math.Clamp(Convert.ToInt32(value, System.Globalization.CultureInfo.InvariantCulture), 0, 3600)
             : 60;
+    }
+
+    private string? GetHistoryRepeatKey(AnalysisDetection detection)
+    {
+        string? identity = detection.Kind == AnalysisKind.Plate ? GetPlateText(detection) :
+            detection.Metadata?.GetValueOrDefault("IdentityId") as string;
+        // A stable identity takes precedence over TrackId. Generic labels must
+        // never merge unrelated unrecognized people.
+        if (string.IsNullOrWhiteSpace(identity))
+            identity = detection.TrackId is int track ? $"track:{TrackingSessionId}:{track}" : null;
+        if (identity is null) return null;
+        string roi = detection.Metadata?.GetValueOrDefault("RoiId") as string ?? GetRoiKey(detection);
+        return JsonSerializer.Serialize(new[] { detection.Kind.ToString(), roi, GetProcessingItemKey(detection), identity }
+            .Select(value => value.Trim().ToUpperInvariant()));
     }
 
     private void PublishPreview(Mat frame, long receivedTimestamp, long sequence, ref Mat? resizedPreview)
@@ -897,22 +918,16 @@ public class CameraRuntime : IDisposable
 
             Rectangle bounds = Rectangle.Intersect(detection.Bounds, new Rectangle(Point.Empty, frame.Size));
             if (bounds.Width <= 0 || bounds.Height <= 0) continue;
+            DateTime timestamp = observedAt?.ToUniversalTime() ?? DateTime.UtcNow;
+            if (!_historyCooldown.TryRecord(GetHistoryRepeatKey(detection), timestamp, GetHistoryEventCooldownSeconds(detection))) continue;
             using var cropView = new Mat(frame, bounds);
             using var crop = cropView.Clone();
             using Bitmap bitmap = crop.ToBitmap();
             string ownerKey = GetDetectionOwnerKey(detection);
-            var item = new HistoryItem(new Bitmap(bitmap), text, detection.Confidence, observedAt?.ToLocalTime() ?? DateTime.Now, ownerKey);
+            var item = new HistoryItem(new Bitmap(bitmap), text, detection.Confidence, timestamp.ToLocalTime(), ownerKey);
 
             lock (_historyGate)
             {
-                HistoryItem? oldSame = _history.FirstOrDefault(h => h.OwnerKey == ownerKey && h.Text == text &&
-                    (item.Timestamp - h.Timestamp).TotalSeconds < 5);
-                if (oldSame is not null)
-                {
-                    item.Crop.Dispose();
-                    continue;
-                }
-
                 _history.Insert(0, item);
                 while (_history.Count > 15)
                 {
@@ -1163,41 +1178,14 @@ public class CameraRuntime : IDisposable
             IsDetectionAcceptedForOverlay(d) &&
             d.Confidence >= GetAnalysisRecordConfidence(d)))
         {
-            DateTime now = DateTime.UtcNow;
-            string processingKey = GetProcessingItemKey(detection);
-            string kindKey = detection.Kind == AnalysisKind.Palm ? "palm" : "face";
-            string trackKey = $"{kindKey}:{processingKey}:track:{detection.TrackId?.ToString() ?? detection.Label}";
-            string? identityKey = detection.Metadata?.TryGetValue("IdentityId", out object? identity) == true && identity is string identityText && !string.IsNullOrWhiteSpace(identityText)
-                ? $"{kindKey}:{processingKey}:identity:{identityText}" : null;
-            lock (_overlayGate)
-            {
-                bool sameTrackRecently = _analysisHistoryTimes.TryGetValue(trackKey, out DateTime trackPrevious)
-                    && (now - trackPrevious).TotalSeconds < 5;
-                bool sameIdentityRecently = identityKey is not null && _analysisHistoryTimes.TryGetValue(identityKey, out DateTime identityPrevious)
-                    && (now - identityPrevious).TotalSeconds < GetAnalysisEventCooldownSeconds(detection);
-                if (sameTrackRecently || sameIdentityRecently) continue;
-                _analysisHistoryTimes[trackKey] = now;
-                if (identityKey is not null) _analysisHistoryTimes[identityKey] = now;
-                int identityCooldownSeconds = GetAnalysisEventCooldownSeconds(detection);
-                foreach (string oldKey in _analysisHistoryTimes
-                    .Where(x =>
-                    {
-                        int retentionSeconds = x.Key.Contains(":identity:", StringComparison.Ordinal)
-                            ? identityCooldownSeconds
-                            : 5;
-                        return (now - x.Value).TotalSeconds > retentionSeconds;
-                    })
-                    .Select(x => x.Key)
-                    .ToList())
-                    _analysisHistoryTimes.Remove(oldKey);
-            }
-
             Rectangle bounds = Rectangle.Intersect(detection.Bounds, new Rectangle(Point.Empty, frame.Size));
             if (bounds.Width <= 0 || bounds.Height <= 0) continue;
+            DateTime timestamp = observedAt?.ToUniversalTime() ?? DateTime.UtcNow;
+            if (!_historyCooldown.TryRecord(GetHistoryRepeatKey(detection), timestamp, GetHistoryEventCooldownSeconds(detection))) continue;
             using var cropView = new Mat(frame, bounds);
             using var crop = cropView.Clone();
             using Bitmap bitmap = crop.ToBitmap();
-            var stored = new AnalysisHistoryItem(new Bitmap(bitmap), detection, observedAt?.ToLocalTime() ?? DateTime.Now);
+            var stored = new AnalysisHistoryItem(new Bitmap(bitmap), detection, timestamp.ToLocalTime());
             lock (_analysisHistoryGate)
             {
                 _analysisHistory.Insert(0, stored);
@@ -1209,7 +1197,7 @@ public class CameraRuntime : IDisposable
                     evicted.Crop.Dispose();
                 }
             }
-            var item = new AnalysisHistoryItem(new Bitmap(bitmap), detection, observedAt?.ToLocalTime() ?? DateTime.Now) { SourceFrame = sourceFrame };
+            var item = new AnalysisHistoryItem(new Bitmap(bitmap), detection, timestamp.ToLocalTime()) { SourceFrame = sourceFrame };
             try { AnalysisDetected?.Invoke(this, item); }
             finally { item.Crop.Dispose(); }
         }
@@ -1484,9 +1472,9 @@ public class CameraRuntime : IDisposable
             _analysisOverlay.Clear();
             _lastProcessingOverlays = [];
             _lastProcessingOverlaysUpdatedUtc = DateTime.MinValue;
-            _analysisHistoryTimes.Clear();
         }
         lock (_analysisHistoryGate) { _analysisHistory.Clear(); }
+        _historyCooldown.Clear();
         _pipelineCoordinator.Dispose();
         FrameSource.Dispose();
         lock (_previewFrameGate) _previewFrameReady.Dispose();

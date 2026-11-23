@@ -24,8 +24,6 @@ public sealed partial class MainForm : Form
     private readonly DesktopEventStore _eventStore;
     private readonly DesktopAutomationEngine _automation;
     private readonly Dictionary<string, CameraRuntime> _cameras = new();
-    private readonly object _plateGate = new();
-    private readonly Dictionary<string, Dictionary<string, DateTime>> _recentPlates = new();
     private bool _updatingCameraGrid;
 
     private CameraRuntime? _active;
@@ -175,8 +173,6 @@ public sealed partial class MainForm : Form
 
     private void Runtime_PlateDetected(CameraRuntime camera, CameraRuntime.HistoryItem item)
     {
-        bool showPanel = ShouldAddPlateToHistory(camera, item.Text, item.OwnerKey, item.Timestamp);
-
         var candidate = new DesktopEventRecord
         {
             CameraId = camera.Settings.Id,
@@ -196,7 +192,7 @@ public sealed partial class MainForm : Form
             return;
         }
 
-        if (shouldPersist && showPanel)
+        if (shouldPersist)
         {
             Bitmap panelCrop = new(item.Crop);
             SafeInvoke(() => AddDetectionCard(panelCrop, null, camera.Settings.Name, item.Text, item.Confidence, item.Timestamp, historyDecision.DisplayAxis,
@@ -239,6 +235,11 @@ public sealed partial class MainForm : Form
         if (item.Detection.TrackId is int trackId) label = $"{label} #{trackId}";
         string scenario = item.Detection.Kind.ToString();
         string? identity = item.Detection.Label.StartsWith("Unknown", StringComparison.OrdinalIgnoreCase) ? null : item.Detection.Label;
+        string? repeatIdentity = item.Detection.Metadata?.GetValueOrDefault("IdentityId") as string;
+        if (string.IsNullOrWhiteSpace(repeatIdentity) && item.Detection.TrackId is int identityTrack)
+            repeatIdentity = System.Text.Json.JsonSerializer.Serialize(new[] { "track",
+                camera.TrackingSessionId,
+                item.Detection.Metadata?.GetValueOrDefault("ProcessingItemId")?.ToString() ?? "", identityTrack.ToString() });
         string roiId = item.Detection.Metadata?.TryGetValue("RoiId", out object? roiValue) == true
             ? roiValue?.ToString() ?? string.Empty
             : string.Empty;
@@ -251,6 +252,7 @@ public sealed partial class MainForm : Form
             Scenario = scenario,
             Label = label,
             Identity = identity,
+            RepeatIdentity = repeatIdentity,
             Confidence = item.Detection.Confidence,
             OccurredAtUtc = item.Timestamp.ToUniversalTime()
         };
@@ -285,7 +287,8 @@ public sealed partial class MainForm : Form
             roiId: roiId,
             includeArtifacts: stageForAssociation || triggerMatched || historyDecision.IncludeArtifacts,
             isStaging: stageForAssociation,
-            displayAxis: historyDecision.DisplayAxis);
+            displayAxis: historyDecision.DisplayAxis,
+            repeatIdentity: repeatIdentity);
         if (!record.IsStaging) _automation.Process(record);
         DesktopEventRecord? association = _eventStore.TryCreatePlateFaceAssociation(record, GetAssociationWindowMs(record.CameraId), EvaluateDesktopEvent);
         if (association is not null)
@@ -314,7 +317,7 @@ public sealed partial class MainForm : Form
         DesktopHistoryDecision historyDecision = DesktopHistorySubscriptionMatcher.Evaluate(
             _automation.Store.Settings.HistorySubscription,
             candidate);
-        triggerMatched = _automation.HasEnabledTriggerMatch(candidate);
+        triggerMatched = _automation.HasEligibleTriggerMatch(candidate);
         if (!historyDecision.Record && !triggerMatched) return new DesktopHistoryDecision(false, historyDecision.CooldownSeconds, false, historyDecision.DisplayAxis);
         if (!triggerMatched && _eventStore.HasRecent(candidate, historyDecision.CooldownSeconds)) return new DesktopHistoryDecision(false, historyDecision.CooldownSeconds, false, historyDecision.DisplayAxis);
         return new DesktopHistoryDecision(true, historyDecision.CooldownSeconds, triggerMatched || historyDecision.IncludeArtifacts, historyDecision.DisplayAxis);
@@ -584,41 +587,6 @@ public sealed partial class MainForm : Form
 
     private static bool IsImageFile(string path) =>
         Path.GetExtension(path).ToLowerInvariant() is ".jpg" or ".jpeg" or ".png" or ".bmp" or ".webp";
-
-    private bool ShouldAddPlateToHistory(CameraRuntime camera, string plate, string ownerKey, DateTime timestamp)
-    {
-        if (string.IsNullOrWhiteSpace(plate))
-        {
-            return false;
-        }
-
-        lock (_plateGate)
-        {
-            if (!_recentPlates.TryGetValue(camera.Settings.Id, out Dictionary<string, DateTime>? plates))
-            {
-                plates = new Dictionary<string, DateTime>();
-                _recentPlates[camera.Settings.Id] = plates;
-            }
-
-            foreach (string oldPlate in plates.Keys.ToList())
-            {
-                if (timestamp - plates[oldPlate] > TimeSpan.FromSeconds(30))
-                {
-                    plates.Remove(oldPlate);
-                }
-            }
-
-            string historyKey = $"{ownerKey}:{plate}";
-            if (plates.TryGetValue(historyKey, out DateTime lastSeen) &&
-                timestamp - lastSeen <= TimeSpan.FromSeconds(30))
-            {
-                return false;
-            }
-
-            plates[historyKey] = timestamp;
-            return true;
-        }
-    }
 
     private void Runtime_StatusChanged(CameraRuntime camera, string message, bool error)
     {

@@ -57,9 +57,15 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { api, ApiError, serviceUrl } from "./api";
+import { api, ApiError, eventHistoryQuery, serviceUrl } from "./api";
+import type { EventDeletionRequest } from "./api";
+import { HistoryDeleteDialog } from "./HistoryDeleteDialog";
+import { HistoryDeletionProgress } from "./HistoryDeletionProgress";
+import { deletionFailureMessage } from "./historyDeletion";
 import { detectionPreviews, detectionSummaries } from "./detectionPresentation";
 import { DetectionHistoryCards } from "./DetectionHistoryCards";
+import { detectionPanelLimit, detectionPanelQuery } from "./detectionFeed";
+import type { DetectionPanelMode } from "./detectionFeed";
 import {
   keys,
   useCamera,
@@ -107,7 +113,6 @@ import type {
   RoiPoint,
   ServiceSettings,
   SettingsResponse,
-  TriggerAction,
   TriggerDefinition,
   TriggerTestEvaluationResult,
   InvocationDefinition,
@@ -312,6 +317,7 @@ function App() {
     let scheduled = false;
 
     const translateAttributes = (element: Element) => {
+      if (element.closest("[translate='no']")) return;
       for (const name of ["title", "placeholder", "aria-label"]) {
         const value = element.getAttribute(name);
         if (!value) continue;
@@ -331,7 +337,7 @@ function App() {
 
         for (const node of nodes) {
           const parent = node.parentElement;
-          if (!parent || parent.closest("script,style,pre")) continue;
+          if (!parent || parent.closest("script,style,pre,code,[translate='no']")) continue;
           const value = node.nodeValue ?? "";
           const next = translateText(value, language);
           if (next !== value) node.nodeValue = next;
@@ -493,7 +499,6 @@ function PageHead({
   className,
 }: {
   title: string;
-  description?: string;
   action?: React.ReactNode;
   className?: string;
 }) {
@@ -564,13 +569,13 @@ function Empty({
 }: {
   icon?: typeof Database;
   title: string;
-  text: string;
+  text?: string;
 }) {
   return (
     <div className="empty">
       <Icon size={30} />
       <b>{title}</b>
-      <span>{text}</span>
+      {text && <span>{text}</span>}
     </div>
   );
 }
@@ -643,7 +648,15 @@ function Stat({
 function Dashboard() {
   const status = useServiceStatus();
   const cameras = useCameras();
-  const events = useEvents();
+  const settings = useSettings();
+  const [detectionMode, setDetectionMode] = useState<DetectionPanelMode>(() => {
+    try { return localStorage.getItem("hsh-dashboard-detection-mode") === "processing" ? "processing" : "scenario"; }
+    catch { return "scenario"; }
+  });
+  const events = useEvents(detectionPanelQuery(detectionMode), detectionPanelLimit);
+  useEffect(() => {
+    try { localStorage.setItem("hsh-dashboard-detection-mode", detectionMode); } catch { /* storage may be disabled */ }
+  }, [detectionMode]);
   const people = usePeople();
   const navigate = useNavigate();
   const [focusedCameraId, setFocusedCameraId] = useState<string>();
@@ -662,10 +675,7 @@ function Dashboard() {
   useEffect(() => {
     setCameraPage((current) => Math.min(current, cameraPageCount - 1));
   }, [cameraPageCount]);
-  const recent = (events.data ?? [])
-    .slice()
-    .sort((a, b) => b.sequence - a.sequence)
-    .slice(0, 25);
+  const recent = events.data ?? [];
   const running = list.filter((item) => item.running).length;
   const runForAll = async (command: "start" | "stop") => {
     if (!list.length || commandBusy) return;
@@ -751,7 +761,6 @@ function Dashboard() {
           <div className="commandbar-icon"><LayoutDashboard size={17} /></div>
           <div>
             <strong>مرکز کنترل دوربین‌ها</strong>
-            <span>نمای شبکه و کنترل سریع سرویس</span>
           </div>
         </div>
         <div className="commandbar-actions">
@@ -828,8 +837,13 @@ function Dashboard() {
         )}
       </section>
       <DetectionHistoryPanel
+        mode={detectionMode}
+        onModeChange={setDetectionMode}
         events={recent}
-        onOpenHistory={() => navigate("/events")}
+        profiles={settings.data?.service.historySubscription?.profiles ?? []}
+        loading={events.isPending}
+        failed={events.isError}
+        onOpenHistory={() => navigate(`/events?${detectionPanelQuery(detectionMode).slice(1)}`)}
         onOpenEvent={(eventId) => navigate(`/events/${eventId}`)}
       />
       </div>
@@ -838,7 +852,6 @@ function Dashboard() {
           <div className="panel-head">
             <div>
               <h3>وضعیت runtime</h3>
-              <span>منبع، فریم، inference و فریم‌های حذف‌شده</span>
             </div>
             <CircleGauge size={18} />
           </div>
@@ -872,20 +885,29 @@ function Dashboard() {
   );
 }
 function DetectionHistoryPanel({
+  mode,
+  onModeChange,
   events,
+  profiles,
+  loading,
+  failed,
   onOpenHistory,
   onOpenEvent,
 }: {
+  mode: DetectionPanelMode;
+  onModeChange: (mode: DetectionPanelMode) => void;
   events: DetectionEvent[];
+  profiles: ClientSubscriptionProfile[];
+  loading: boolean;
+  failed: boolean;
   onOpenHistory: () => void;
   onOpenEvent: (eventId: string) => void;
 }) {
   return (
-    <section className="panel detection-history-panel">
+    <section className="panel detection-history-panel" aria-busy={loading}>
       <div className="panel-head">
         <div>
           <h3>پنل تشخیص</h3>
-          <span>آخرین تشخیص‌ها · همه دوربین‌ها</span>
         </div>
         <div className="head-actions">
           <Badge tone={events.length ? "green" : "neutral"}>{events.length} رخداد</Badge>
@@ -894,14 +916,18 @@ function DetectionHistoryPanel({
           </Button>
         </div>
       </div>
+      <div className="detection-panel-modes" role="group" aria-label="نمایش پنل تشخیص بر حسب">
+        <button type="button" aria-pressed={mode === "scenario"} onClick={() => onModeChange("scenario")}>تریگر ها</button>
+        <button type="button" aria-pressed={mode === "processing"} onClick={() => onModeChange("processing")}>پردازش</button>
+      </div>
       {!events.length ? (
         <Empty
           icon={Radio}
-          title="هنوز تشخیصی ثبت نشده"
-          text="پس از دریافت اولین رخداد، crop و مشخصات متنی تشخیص اینجا نمایش داده می‌شود."
+          title={loading ? "در حال دریافت رخدادها…" : failed ? "دریافت رخدادها ناموفق بود" : mode === "scenario" ? "هنوز سناریویی تکمیل نشده" : "هنوز تشخیصی ثبت نشده"}
+          text={failed ? "اتصال به سرویس را بررسی کنید." : undefined}
         />
       ) : (
-        <DetectionHistoryCards events={events} onOpenEvent={onOpenEvent} />
+        <DetectionHistoryCards events={events} profiles={profiles} onOpenEvent={onOpenEvent} />
       )}
     </section>
   );
@@ -1372,7 +1398,6 @@ function Cameras() {
     <>
       <PageHead
         title="دوربین‌ها و تشخیص"
-        description="مدیریت کامل چنددوربینه، ROIهای چندضلعی، Motion Gate و زنجیرهٔ پردازش هر ROI."
         action={
           <Button icon={Plus} onClick={() => setCreateOpen(true)}>
             افزودن دوربین
@@ -1482,7 +1507,7 @@ function CreateCamera({
         <Field label="نام">
           <input value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
-        <Field label="کد دوربین" hint="اختیاری و مناسب سامانه‌های بیرونی">
+        <Field label="کد دوربین" hint="اختیاری">
           <input dir="ltr" value={cameraCode} onChange={(e) => setCameraCode(e.target.value)} placeholder="CAM-01" />
         </Field>
         <Field label="Source URL" wide>
@@ -1802,11 +1827,6 @@ function CameraEditor({ id }: { id: string }) {
                     ? "پخش زندهٔ کم‌تأخیر"
                     : "آخرین فریم کامپوزیت‌شده"}
                 </h3>
-                <span>
-                  {status?.canWhep
-                    ? "WebRTC · استریم پردازش‌شده با ROI، کادرها و نتایج تشخیص"
-                    : "ROI و Drawing روی آخرین تصویر سرویس رسم می‌شوند."}
-                </span>
               </div>
               <Badge tone={status?.running ? "green" : "amber"}>
                 {status?.sourceState ?? "—"}
@@ -1871,7 +1891,6 @@ function RuntimePanel({ status }: { status?: CameraStatus }) {
       <div className="panel-head compact">
         <div>
           <h3>وضعیت لحظه‌ای</h3>
-          <span>دادهٔ runtime همان دوربین</span>
         </div>
         <Activity size={17} />
       </div>
@@ -1906,13 +1925,6 @@ function RuntimePanel({ status }: { status?: CameraStatus }) {
           value={status?.droppedFrames ?? 0}
           icon={AlertTriangle}
         />
-      </div>
-      <div className="preview-note">
-        <ShieldCheck size={17} />
-        <span>
-          فریم preview از سرویس می‌آید و UI هرگز مستقیماً به دوربین یا دیتابیس
-          دسترسی ندارد.
-        </span>
       </div>
     </section>
   );
@@ -2379,7 +2391,6 @@ function MediaMtxLivePreview({ camera }: { camera?: CameraStatus }) {
       <div className="panel-head compact">
         <div>
           <h3>پخش کم‌تاخیر MediaMTX</h3>
-          <span>MediaMTX + خروجی کامپوزیت‌شدهٔ سرویس با overlay زمان‌دار</span>
         </div>
       </div>
       <div className="video-frame">
@@ -2899,7 +2910,6 @@ function GeneralSettings({
         <div className="panel-head">
           <div>
             <h3>General و Capture</h3>
-            <span>معادل تب General فرم تنظیمات دوربین</span>
           </div>
         </div>
         <div className="form-grid">
@@ -2909,7 +2919,7 @@ function GeneralSettings({
               checked={draft.enabled !== false}
               onChange={(e) => update("enabled", e.target.checked)}
             />
-            <span>دوربین فعال باشد (دوربین غیرفعال هیچ stream یا پردازشی ندارد)</span>
+            <span>دوربین فعال باشد</span>
           </label>
           <Field label="نام دوربین">
             <input
@@ -2917,7 +2927,7 @@ function GeneralSettings({
               onChange={(e) => update("name", e.target.value)}
             />
           </Field>
-          <Field label="کد دوربین" hint="اختیاری؛ برای Mapping از source.cameraCode استفاده کنید">
+          <Field label="کد دوربین" hint="اختیاری">
             <input
               dir="ltr"
               value={draft.cameraCode ?? ""}
@@ -2959,7 +2969,7 @@ function GeneralSettings({
             />
             <span>نمایش Drawing، ROI و کادر تشخیص</span>
           </label>
-          <Field label="مدت نمایش کادر تشخیص (ms)" hint="برای Face و Plate مستقل نگه‌داری می‌شود">
+          <Field label="مدت نمایش کادر تشخیص (ms)" >
             <input
               type="number"
               min="0"
@@ -2975,7 +2985,6 @@ function GeneralSettings({
         <div className="panel-head">
           <div>
             <h3>Motion Gate و نرخ‌ها</h3>
-            <span>برای حفظ latency، inference در حالت idle کنترل می‌شود.</span>
           </div>
           <Toggle
             checked={draft.motionGateEnabled}
@@ -3055,9 +3064,6 @@ function GeneralSettings({
         <div className="panel-head">
           <div>
             <h3>Performance profiles</h3>
-            <span>
-              thresholdها را تغییر نمی‌دهد؛ فقط سرعت و مصرف را تنظیم می‌کند.
-            </span>
           </div>
           <Gauge size={18} />
         </div>
@@ -3118,10 +3124,6 @@ function ProcessingSettings({
       <div className="panel-head">
         <div>
           <h3>Processing tree</h3>
-          <span>
-            ROIهای یک دوربین همزمان اجرا می‌شوند؛ برای taskهای هر ROI اجرای
-            سریالی یا همزمان را انتخاب کنید.
-          </span>
         </div>
         <div className="head-actions">
           <Button
@@ -3264,7 +3266,6 @@ function ProcessingSettings({
             <Empty
               icon={Radio}
               title="ROI را انتخاب کنید"
-              text="درخت ROI سمت راست همان ترتیب اجرای تشخیص را نشان می‌دهد."
             />
           )}
         </div>
@@ -3469,7 +3470,7 @@ function TaskEditor({
           </div>
           <div className="task-card-summary">
             <b>{task.name}</b>
-            <span>{task.type} · مستقل برای همین ROI</span>
+            <span>{task.type}</span>
           </div>
           <ChevronDown size={16} className={cardExpanded ? "expanded" : ""} />
         </button>
@@ -3522,7 +3523,7 @@ function TaskEditor({
         <>
         {sectionTab === "color" && <div className="processing-option-section plate-section">
           <div className="processing-section-head">
-            <div><b>رنگ خودرو</b><span>پس از تشخیص کادر پلاک، خودروی متناظر پیدا و تصویر کامل آن بررسی می‌شود؛ مستقل از نتیجه OCR.</span></div>
+            <div><b>رنگ خودرو</b></div>
             <Toggle checked={color.enabled} onChange={value => setColor("enabled", value)} />
           </div>
           <div className="task-fields">
@@ -3544,7 +3545,6 @@ function TaskEditor({
           <div className="processing-section-head">
             <div>
               <b>۱. تشخیص پلاک</b>
-              <span>Plate detection · تنظیمات مدل، دقت و tracking</span>
             </div>
             <Toggle
               checked={task.enabled}
@@ -3608,7 +3608,6 @@ function TaskEditor({
           <div className="processing-section-head">
             <div>
               <b>۲. خواندن کاراکترهای پلاک</b>
-              <span>مدل ترکیبی: OCR فقط برای حروف کم‌اطمینان یا متن ناقص اجرا می‌شود؛ مدل کادر: OCR روی هر پلاک</span>
             </div>
             <Toggle
               checked={Boolean(option(task, "characterRecognitionEnabled", false))}
@@ -3647,13 +3646,13 @@ function TaskEditor({
         </div>}
         {sectionTab === "tracking" && <div className="processing-option-section tracking-section">
           <div className="processing-section-head">
-            <div><b>ردیابی و ثبت سابقه پلاک</b><span>کنترل نرخ پردازش و ثبت رویدادهای پلاک</span></div>
+            <div><b>ردیابی و ثبت سابقه پلاک</b></div>
           </div>
           <div className="task-fields">
+            <Field label="فاصلهٔ ثبت تشخیص تکراری (ثانیه)" hint="۰ یعنی بدون محدودیت"><input type="number" min="0" max="3600" value={n(option(task, "eventCooldownSeconds", 60))} onChange={e => set("eventCooldownSeconds", Number(e.target.value))} /></Field>
             <Field label="Max processing FPS"><input type="number" min="1" max="60" value={task.maxFps} onChange={(e) => onChange({ ...task, maxFps: Number(e.target.value) })} /></Field>
             <Field label="Threads"><input type="number" min="1" max="16" value={task.threads} onChange={(e) => onChange({ ...task, threads: Number(e.target.value) })} /></Field>
             <Field label="Track max misses"><input type="number" min="1" max="60" value={n(option(task, "trackMaxMisses", 6))} onChange={(e) => set("trackMaxMisses", Number(e.target.value))} /></Field>
-            <Field label="History event cooldown (sec)"><input type="number" min="0" max="3600" value={n(option(task, "eventCooldownSeconds", 60))} onChange={(e) => set("eventCooldownSeconds", Number(e.target.value))} /></Field>
           </div>
         </div>}
         </>
@@ -3662,7 +3661,7 @@ function TaskEditor({
         <>
           {sectionTab === "detection" && <div className="processing-option-section palm-section">
             <div className="processing-section-head">
-              <div><b>۱. تشخیص کف دست</b><span>Palm detection · BlazePalm یا RTMDet</span></div>
+              <div><b>۱. تشخیص کف دست</b></div>
               <Toggle checked={task.enabled} onChange={(value) => onChange({ ...task, enabled: value })} />
             </div>
             <div className="task-fields">
@@ -3675,7 +3674,7 @@ function TaskEditor({
           </div>}
           {sectionTab === "recognition" && <div className="processing-option-section palm-section">
             <div className="processing-section-head">
-              <div><b>۲. شناسایی کف دست</b><span>Palm recognition · مقایسه با Palm DB</span></div>
+              <div><b>۲. شناسایی کف دست</b></div>
               <Toggle checked={Boolean(option(task, "recognitionEnabled", true))} onChange={(value) => set("recognitionEnabled", value)} />
             </div>
             <div className="task-fields">
@@ -3686,12 +3685,12 @@ function TaskEditor({
             </div>
           </div>}
           {sectionTab === "tracking" && <div className="processing-option-section tracking-section">
-            <div className="processing-section-head"><div><b>ردیابی و ثبت سابقه</b><span>Tracking and recording</span></div></div>
+            <div className="processing-section-head"><div><b>ردیابی و ثبت سابقه</b></div></div>
             <div className="task-fields">
+              <Field label="فاصلهٔ ثبت تشخیص تکراری (ثانیه)" hint="۰ یعنی بدون محدودیت"><input type="number" min="0" max="3600" value={n(option(task, "eventCooldownSeconds", 60))} onChange={e => set("eventCooldownSeconds", Number(e.target.value))} /></Field>
               <Field label="Max processing FPS"><input type="number" min="1" max="60" value={task.maxFps} onChange={(e) => onChange({ ...task, maxFps: Number(e.target.value) })} /></Field>
               <Field label="Threads"><input type="number" min="1" max="16" value={task.threads} onChange={(e) => onChange({ ...task, threads: Number(e.target.value) })} /></Field>
               <Field label="History record confidence"><input type="number" min="0" max="1" step=".01" value={n(option(task, "recordConfidence", .55))} onChange={(e) => set("recordConfidence", Number(e.target.value))} /></Field>
-              <Field label="History event cooldown (sec)"><input type="number" min="0" value={n(option(task, "eventCooldownSeconds", 60))} onChange={(e) => set("eventCooldownSeconds", Number(e.target.value))} /></Field>
               <Field label="Tracking IoU"><input type="number" min="0" max="1" step=".01" value={n(option(task, "matchIou", .25))} onChange={(e) => set("matchIou", Number(e.target.value))} /></Field>
               <Field label="Track max misses"><input type="number" min="1" max="60" value={n(option(task, "trackMaxMisses", 10))} onChange={(e) => set("trackMaxMisses", Number(e.target.value))} /></Field>
             </div>
@@ -3704,7 +3703,6 @@ function TaskEditor({
             <div className="processing-section-head">
               <div>
                 <b>۲. تشخیص چهره</b>
-                <span>Face detection · YuNet چهره‌ها را پیدا می‌کند</span>
               </div>
               <Toggle
                 checked={task.enabled}
@@ -3774,7 +3772,6 @@ function TaskEditor({
             <div className="processing-section-head">
               <div>
                 <b>۳. شناسایی چهره</b>
-                <span>Face identification · مقایسه با Face DB توسط SFace</span>
               </div>
               <Toggle
                 checked={Boolean(option(task, "recognitionEnabled", true))}
@@ -3826,10 +3823,10 @@ function TaskEditor({
             <div className="processing-section-head">
               <div>
                 <b>ردیابی و ثبت سابقه</b>
-                <span>Tracking and recording · کنترل نرخ و ثبت رویداد</span>
               </div>
             </div>
             <div className="task-fields">
+              <Field label="فاصلهٔ ثبت تشخیص تکراری (ثانیه)" hint="۰ یعنی بدون محدودیت"><input type="number" min="0" max="3600" value={n(option(task, "eventCooldownSeconds", 60))} onChange={e => set("eventCooldownSeconds", Number(e.target.value))} /></Field>
               <Field label="Max processing FPS">
                 <input
                   type="number"
@@ -3861,16 +3858,6 @@ function TaskEditor({
                   value={n(option(task, "recordConfidence", 0.8))}
                   onChange={(e) =>
                     set("recordConfidence", Number(e.target.value))
-                  }
-                />
-              </Field>
-              <Field label="History event cooldown (sec)">
-                <input
-                  type="number"
-                  min="0"
-                  value={n(option(task, "eventCooldownSeconds", 60))}
-                  onChange={(e) =>
-                    set("eventCooldownSeconds", Number(e.target.value))
                   }
                 />
               </Field>
@@ -4079,7 +4066,6 @@ function Faces() {
     <>
       <PageHead
         title="مدیریت افراد"
-        description="مدیریت افراد و نمونه‌های چهره؛ همسان با Identity database و FaceDatabaseForm ویندوز."
         action={
           <div className="page-actions">
             <div className="search-box">
@@ -4419,7 +4405,7 @@ function PersonDetail({
         <div className="panel-head">
           <div>
             <h3>نمونه‌های این شخص</h3>
-            <span>حداکثر ۱۰ نمونه؛ فایل تصویر در SQLite نگهداری می‌شود.</span>
+            <span>حداکثر ۱۰ نمونه</span>
           </div>
           <div className="title-actions">
             <label className="button primary upload-button">
@@ -4548,7 +4534,7 @@ function PalmSamplesPanel({
   return (
     <section className="panel">
       <div className="panel-head">
-        <div><h3>نمونه‌های پالم</h3><span>حداکثر ۱۰ نمونه برای هر فرد؛ همسان با تب Palm samples ویندوز.</span></div>
+        <div><h3>نمونه‌های پالم</h3><span>حداکثر ۱۰ نمونه برای هر فرد</span></div>
         <div className="title-actions">
           <label className="button primary upload-button"><Plus size={16} /> افزودن تصویر
             <input type="file" accept="image/*" multiple disabled={!palmEnrollmentReady || upload.isPending} onChange={(e) => { void uploadFiles(e.target.files); e.currentTarget.value = ""; }} />
@@ -4567,7 +4553,7 @@ function PalmSamplesPanel({
       {(notice || error) && <div className={error ? "preview-error" : "preview-note"}><AlertTriangle size={15} />{error || notice}</div>}
       {loading ? <Loading /> : <div className="sample-grid detailed-samples">
         {samples.map((sample) => <PalmSampleCard key={sample.id} sample={sample} people={people} moving={moveSample === sample.id} onStartMove={() => setMoveSample(sample.id)} onMove={async (target) => { await api.movePalmSample(sample.id, target); setMoveSample(undefined); await client.invalidateQueries({ queryKey: ["palm-samples", id] }); await client.invalidateQueries({ queryKey: ["palm-people-summary"] }); await client.invalidateQueries({ queryKey: keys.people, refetchType: "active" }); }} onDelete={() => { if (window.confirm("این نمونهٔ پالم حذف شود؟")) del.mutate(sample.id); }} />)}
-        {!samples.length && <Empty icon={UserRound} title="نمونهٔ پالم برای این فرد ثبت نشده" text="اگر این کراپ از دوربین ثبت شده، فرد «Unknown Palm #…» را از فهرست افراد انتخاب کنید؛ برای اتصال به این فرد، یک تصویر کف‌دست را با دکمهٔ افزودن تصویر ثبت کنید." />}
+        {!samples.length && <Empty icon={UserRound} title="نمونهٔ پالم برای این فرد ثبت نشده" />}
       </div>}
     </section>
   );
@@ -4614,7 +4600,7 @@ function PlatesPanel({
   });
   const remove = useMutation({ mutationFn: api.deletePersonPlate, onSuccess: () => void client.invalidateQueries({ queryKey: ["person-plates", personId] }) });
   return <section className="panel">
-    <div className="panel-head"><div><h3>پلاک‌های این شخص</h3><span>هر پلاک به همین PersonId مرکزی متصل است.</span></div></div>
+    <div className="panel-head"><div><h3>پلاک‌های این شخص</h3></div></div>
     <div className="plate-form"><input value={plateText} onChange={(e) => setPlateText(e.target.value)} placeholder="شماره پلاک" /><input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="یادداشت" /><label className="check-inline"><input type="checkbox" checked={primary} onChange={(e) => setPrimary(e.target.checked)} /> پلاک اصلی</label><Button icon={Plus} disabled={!plateText.trim() || add.isPending} onClick={() => add.mutate()}>افزودن پلاک</Button></div>
     {add.error instanceof Error && <div className="preview-error"><AlertTriangle size={15} />{add.error.message}</div>}
     {loading ? <Loading /> : <div className="plate-list">{plates.map((plate) => <div className="plate-row" key={plate.id}><div><b>{plate.plateText}</b><span>{plate.isPrimary ? "پلاک اصلی" : "پلاک ثانویه"}{plate.notes ? ` · ${plate.notes}` : ""}</span></div><button className="icon-button danger-icon" title="حذف پلاک" onClick={() => { if (window.confirm(`پلاک ${plate.plateText} حذف شود؟`)) remove.mutate(plate.id); }}><Trash2 size={14} /></button></div>)}{!plates.length && <Empty icon={Database} title="پلاکی ثبت نشده" text="شمارهٔ پلاک این فرد را اضافه کنید." />}</div>}
@@ -4771,7 +4757,6 @@ function SimilarityDialog({
         <div className="panel-head">
           <div>
             <h3>Similar face samples</h3>
-            <span>threshold پیش‌فرض 0.40 مطابق recognition SFace</span>
           </div>
           <button className="icon-button" onClick={onClose}>
             <X size={18} />
@@ -4874,7 +4859,7 @@ function PalmSimilarityDialog({ onClose }: { onClose: () => void }) {
     <div className="modal-backdrop">
       <section className="modal-panel similarity-dialog">
         <div className="panel-head">
-          <div><h3>Similar palm samples</h3><span>threshold پیش‌فرض 0.40</span></div>
+          <div><h3>Similar palm samples</h3></div>
           <button className="icon-button" onClick={onClose}><X size={18} /></button>
         </div>
         <div className="similar-toolbar">
@@ -4903,10 +4888,28 @@ function PalmSimilarityDialog({ onClose }: { onClose: () => void }) {
 }
 
 function Events() {
+  const { language } = useLanguage();
   type DeleteMode = "all" | "today" | "7days" | "30days" | "custom";
   type DeleteSelection = { range: { fromUtc?: string; toUtc?: string }; label: string };
   const [filter, setFilter] = useState("");
   const [scenario, setScenario] = useState("");
+  const [scenarioId, setScenarioId] = useState("");
+  const [triggerId, setTriggerId] = useState("");
+  const [taskId, setTaskId] = useState("");
+  const settings = useSettings();
+  const triggers = useTriggers();
+  const [searchParams] = useSearchParams();
+  const [recordKind, setRecordKind] = useState(() => {
+    const kind = searchParams.get("recordKind") ?? "";
+    return ["Detection", "Scenario", "Legacy"].includes(kind) ? kind : "";
+  });
+  const recordKinds = [
+    { value: "", label: "همهٔ رکوردها", icon: Archive },
+    { value: "Scenario", label: "رکوردهای تریگر", icon: BellRing },
+    { value: "Detection", label: "رکوردهای پردازش", icon: Activity },
+    { value: "Legacy", label: "سوابق قدیمی", icon: Database },
+  ];
+  const scopeLabel = recordKinds.find(item => item.value === recordKind)!.label;
   const [deleteMode, setDeleteMode] = useState<DeleteMode>("all");
   const [deleteFrom, setDeleteFrom] = useState("");
   const [deleteTo, setDeleteTo] = useState("");
@@ -4915,10 +4918,32 @@ function Events() {
   const [pageSize, setPageSize] = useState(50);
   const [page, setPage] = useState(0);
   const deleteEvents = useDeleteEvents();
+  const [pendingDelete, setPendingDelete] = useState<{ selection: EventDeletionRequest; message: string }>();
+  const historyFilters = { recordKind, scenario, scenarioId, triggerId, taskId };
   const events = useEvents(
-    scenario ? `&scenario=${encodeURIComponent(scenario)}` : "",
+    `&${eventHistoryQuery(historyFilters)}`,
     500,
   );
+  const scenarioOptions = new Map<string, string>();
+  for (const item of events.data ?? []) if (item.scenarioId) scenarioOptions.set(item.scenarioId, item.scenarioName || item.scenarioId);
+  for (const profile of settings.data?.service.historySubscription.profiles ?? []) scenarioOptions.set(profile.id, profile.name);
+  if (scenarioId && !scenarioOptions.has(scenarioId)) scenarioOptions.set(scenarioId, scenarioId);
+  const taskOptions = new Map<string, string>();
+  for (const item of events.data ?? []) if (item.recordKind === "Detection" && typeof item.source.taskId === "string" && item.source.taskId) {
+    taskOptions.set(item.source.taskId, [s(item.source.cameraName), s(item.source.roiName), s(item.source.taskName, item.source.taskId)].filter(Boolean).join(" / "));
+  }
+  for (const camera of settings.data?.detection.cameras ?? []) for (const roi of camera.rois) for (const task of roi.processing) {
+    taskOptions.set(task.id, `${camera.name} / ${roi.name} / ${task.name || task.type}`);
+  }
+  if (taskId && !taskOptions.has(taskId)) taskOptions.set(taskId, taskId);
+  const triggerOptions = new Map<string, string>();
+  for (const item of events.data ?? []) for (const key of ["matchingTriggerIds", "suppressedTriggerIds"]) {
+    const ids = item.trigger[key];
+    if (Array.isArray(ids)) for (const id of ids) if (typeof id === "string") triggerOptions.set(id, id);
+  }
+  for (const trigger of triggers.data?.items ?? []) triggerOptions.set(trigger.id, trigger.name);
+  if (triggerId && !triggerOptions.has(triggerId)) triggerOptions.set(triggerId, triggerId);
+  const resetHistorySelection = () => { setPage(0); setSelected(undefined); setDeleteError(""); setDeleteNotice(""); };
   const getDeleteSelection = (): DeleteSelection | null => {
     const now = new Date();
     if (deleteMode === "all") return { range: {}, label: "همهٔ تاریخچه" };
@@ -4953,6 +4978,7 @@ function Events() {
           eventTitle(event),
           event.eventType,
           event.scenario,
+          event.scenarioName,
           s(event.source.cameraName),
           s(event.source.cameraId),
           s(event.source.roiName),
@@ -5000,11 +5026,24 @@ function Events() {
       setDeleteError(deleteMode === "custom" ? "برای حذف بازهٔ سفارشی، تاریخ شروع و پایان معتبر انتخاب کنید." : "بازهٔ انتخابی معتبر نیست.");
       return;
     }
-    if (!window.confirm(`آیا ${selection.label} حذف شود؟ این عملیات قابل بازگشت نیست.`)) return;
-    deleteEvents.mutate(selection.range, {
+    if (normalizedFilter) return;
+    const cascadeWarning = !recordKind || recordKind === "Detection"
+      ? translateText("با حذف پردازش، تمام رکوردهای تریگر وابسته نیز حذف می‌شوند؛ حتی اگر خارج از این بازه باشند.", language)
+      : translateText(recordKind === "Legacy" ? "سوابق قدیمی به‌صورت مستقل نگه‌داری و حذف می‌شوند." : "حذف رکورد تریگر، رکوردهای پردازش مرتبط را حذف نمی‌کند.", language);
+    const confirmation = language === "fa"
+      ? `${scopeLabel} در محدودهٔ «${selection.label}»${scenario ? ` با نوع رخداد ${scenario}` : ""}${scenarioId ? `، سناریو «${scenarioOptions.get(scenarioId)}»` : ""}${triggerId ? `، تریگر «${triggerOptions.get(triggerId)}»` : ""}${taskId ? `، پردازش «${taskOptions.get(taskId)}»` : ""} حذف شوند؟\n${cascadeWarning}\nاین عملیات قابل بازگشت نیست.`
+      : `Delete ${translateText(scopeLabel, language)} in “${translateText(selection.label, language)}”${scenario ? ` with event type ${scenario}` : ""}${scenarioId ? `, scenario “${scenarioOptions.get(scenarioId)}”` : ""}${triggerId ? `, trigger “${triggerOptions.get(triggerId)}”` : ""}${taskId ? `, processing task “${taskOptions.get(taskId)}”` : ""}?\n${cascadeWarning}\nThis cannot be undone.`;
+    setPendingDelete({ selection: { ...selection.range, ...historyFilters }, message: confirmation });
+  };
+  const confirmDelete = () => {
+    if (!pendingDelete || deleteEvents.isPending) return;
+    const selection = pendingDelete.selection;
+    setPendingDelete(undefined);
+    deleteEvents.mutate(selection, {
       onSuccess: (result) => {
         setSelected(undefined);
-        setDeleteNotice(`${result.deletedCount.toLocaleString("fa-IR")} رخداد حذف شد.`);
+        if (result.state === "Failed") setDeleteError(deletionFailureMessage(result, language));
+        else setDeleteNotice(language === "fa" ? `${result.state === "Cancelled" ? "حذف لغو شد. " : ""}${result.deletedCount.toLocaleString("fa-IR")} رکورد حذف شد.` : `${result.state === "Cancelled" ? "Deletion cancelled. " : ""}${result.deletedCount} records deleted.`);
       },
       onError: (error) => setDeleteError(error instanceof Error ? error.message : "حذف تاریخچه ناموفق بود."),
     });
@@ -5033,18 +5072,41 @@ function Events() {
       <select
         className="toolbar-select"
         value={scenario}
+        aria-label="نوع تشخیص"
+        disabled={deleteEvents.isPending}
         onChange={(e) => {
           setScenario(e.target.value);
-          setPage(0);
+          resetHistorySelection();
         }}
       >
-        <option value="">همهٔ سناریوها</option>
+        <option value="">همهٔ انواع تشخیص</option>
         <option value="PlateOnly">پلاک</option>
         <option value="FaceRecognition">چهره</option>
         <option value="PalmRecognition">کف دست</option>
-        <option value="PlateFaceAssociation">پلاک + چهره</option>
-        <option value="PlatePalmAssociation">پلاک + کف دست</option>
+        {recordKind !== "Detection" && <>
+          <option value="PlateFaceAssociation">پلاک + چهره</option>
+          <option value="PlatePalmAssociation">پلاک + کف دست</option>
+          <option value="PlateFacePalmAssociation">پلاک + چهره + کف دست</option>
+          <option value="FacePalmAssociation">چهره + کف دست</option>
+        </>}
       </select>
+      {recordKind !== "Detection" && recordKind !== "Legacy" && <>
+        <select className="toolbar-select history-identity-filter" aria-label="سناریو" value={scenarioId} disabled={deleteEvents.isPending}
+          onChange={(e) => { setScenarioId(e.target.value); if (e.target.value) setRecordKind("Scenario"); resetHistorySelection(); }}>
+          <option value="">همهٔ سناریوها</option>
+          {[...scenarioOptions].map(([id, name]) => <option key={id} value={id} translate="no">{name}</option>)}
+        </select>
+        <select className="toolbar-select history-identity-filter" aria-label="تریگر" value={triggerId} disabled={deleteEvents.isPending}
+          onChange={(e) => { setTriggerId(e.target.value); if (e.target.value) setRecordKind("Scenario"); resetHistorySelection(); }}>
+          <option value="">همهٔ تریگرها</option>
+          {[...triggerOptions].map(([id, name]) => <option key={id} value={id} translate="no">{name}</option>)}
+        </select>
+      </>}
+      {recordKind === "Detection" && <select className="toolbar-select history-identity-filter" aria-label="پردازش" value={taskId} disabled={deleteEvents.isPending}
+        onChange={(e) => { setTaskId(e.target.value); resetHistorySelection(); }}>
+        <option value="">همهٔ پردازش‌ها</option>
+        {[...taskOptions].map(([id, name]) => <option key={id} value={id} translate="no">{name}</option>)}
+      </select>}
       <div className="event-delete-tools">
         <select
           className="toolbar-select"
@@ -5069,7 +5131,7 @@ function Events() {
             <input className="toolbar-select event-date-input" type="date" value={deleteTo} onChange={(e) => setDeleteTo(e.target.value)} aria-label="تا تاریخ" />
           </>
         )}
-        <Button variant="danger" icon={Trash2} disabled={deleteEvents.isPending} onClick={runDelete}>
+        <Button variant="danger" icon={Trash2} disabled={deleteEvents.isPending || Boolean(normalizedFilter) || !deletePreview || events.isPending || Boolean(events.error)} onClick={runDelete}>
           {deleteEvents.isPending ? "در حال حذف..." : deleteLabel[deleteMode]}
         </Button>
         {(deleteError || deleteNotice) && <small className={deleteError ? "event-delete-error" : "event-delete-notice"}>{deleteError || deleteNotice}</small>}
@@ -5077,32 +5139,33 @@ function Events() {
     </div>
   );
   return (
-    <>
-      <PageHead
-        className="events-page-head"
-        title="تاریخچه تشخیص و evidence"
-        description="رخدادها پایدار ذخیره می‌شوند؛ با قطع UI eventها از دست نمی‌روند و پس از اتصال مجدد replay می‌شوند."
-      />
-      <div className={`events-layout ${selected ? "has-selection" : "empty-selection"}`}>
-        <section className="event-side event-preview-top">
-          {selected ? (
-            <EventPreview id={selected} />
-          ) : (
-            <div className="panel editor-placeholder">
-              <Activity size={35} />
-              <b>یک رخداد را انتخاب کنید</b>
-              <span>
-                فریم کامل، cropهای ROI/Plate/Face/Palm و payload جزئی آن نمایش داده
-                می‌شود.
-              </span>
-            </div>
-          )}
-        </section>
+    <div className="history-page">
+      {pendingDelete && <HistoryDeleteDialog message={pendingDelete.message} onConfirm={confirmDelete} onCancel={() => setPendingDelete(undefined)} />}
+      {deleteEvents.progress && <HistoryDeletionProgress status={deleteEvents.progress} connectionLost={deleteEvents.connectionLost} onCancel={deleteEvents.cancel} onClose={deleteEvents.closeProgress} />}
+      <header className="history-page-head">
+        <h1>تاریخچهٔ تشخیص</h1>
+      </header>
+      <div className="history-kind-tabs" role="group" aria-label="نوع رکوردهای تاریخچه">
+        {recordKinds.map(({ value, label, icon: Icon }) => (
+          <button type="button" key={value} aria-pressed={recordKind === value} disabled={deleteEvents.isPending} onClick={() => {
+            setRecordKind(value); setScenario(""); setScenarioId(""); setTriggerId(""); setTaskId(""); resetHistorySelection();
+          }}><Icon size={18} />{label}</button>
+        ))}
+      </div>
+      <div className="events-layout">
+        {selected && (
+          <section className="event-side event-preview-top">
+            <EventPreview id={selected} onDeleted={(count) => {
+              setSelected(undefined);
+              setDeleteNotice(language === "fa" ? `${count.toLocaleString("fa-IR")} رکورد، با احتساب وابستگی‌ها، حذف شد.` : `${count} records deleted, including dependent records.`);
+            }} />
+          </section>
+        )}
         <section className="panel events-panel">
           <div className="panel-head compact">
             <div>
-              <h3>Event Store</h3>
-              <span>{previewList.length} رخداد در محدودهٔ حذف · {list.length} رخداد بارگذاری‌شده</span>
+              <h3>{scopeLabel}</h3>
+              <span>{previewList.length} رکورد در نمایش فعلی · حداکثر ۵۰۰ رکورد اخیر</span>
             </div>
             <div className="events-panel-head-actions">
               {eventsActions}
@@ -5119,7 +5182,7 @@ function Events() {
             <div className="table-row table-head">
               <span>رخداد</span>
               <span>دوربین / ROI</span>
-              <span>Trigger</span>
+              <span>نوع رکورد / اعلان</span>
               <span>زمان</span>
               <span />
             </div>
@@ -5136,7 +5199,7 @@ function Events() {
                   <div>
                     <b>{eventTitle(event)}</b>
                     <small>
-                      #{event.sequence} · {event.scenario}
+                      <span translate="no">#{event.sequence} · {event.scenarioName ?? event.scenario}</span>
                     </small>
                   </div>
                 </span>
@@ -5146,22 +5209,18 @@ function Events() {
                     {s(event.source.roiName, "")}
                   </small>
                 </span>
-                <span>
-                  {Boolean(event.trigger.matched) ? (
-                    <Badge tone="green">matched</Badge>
-                  ) : (
-                    <Badge>stored</Badge>
-                  )}
+                <span className="history-kind-cell">
+                  <EventRecordBadge kind={event.recordKind} />
+                  {event.recordKind === "Scenario" && <small>{event.trigger.matched ? "اعلان منطبق" : "ثبت‌شده"}</small>}
                 </span>
                 <span>{fmtDate(event.occurredAtUtc)}</span>
                 <ChevronLeft size={15} />
               </button>
             ))}
-            {!previewList.length && (
+            {events.isPending ? <Loading /> : events.error ? <ErrorBox message={events.error.message} /> : !previewList.length && (
               <Empty
                 icon={Activity}
                 title={deleteMode === "all" ? "رخدادی وجود ندارد" : "در این بازه رخدادی وجود ندارد"}
-                text={deleteMode === "all" ? "پس از فعال‌شدن دوربین و taskها اینجا پر می‌شود." : "با این انتخاب، موردی برای حذف در گرید دیده نمی‌شود."}
               />
             )}
           </div>
@@ -5206,12 +5265,31 @@ function Events() {
           )}
         </section>
       </div>
-    </>
+    </div>
   );
 }
-function EventPreview({ id }: { id: string }) {
+function EventRecordBadge({ kind }: { kind: DetectionEvent["recordKind"] }) {
+  return <span className={`history-record-kind ${kind === "Scenario" ? "scenario" : kind === "Detection" ? "processing" : "legacy"}`}>
+    {kind === "Scenario" ? <BellRing size={14} /> : kind === "Detection" ? <Activity size={14} /> : <Database size={14} />}
+    {kind === "Scenario" ? "تریگر" : kind === "Detection" ? "پردازش" : "سابقهٔ قدیمی"}
+  </span>;
+}
+function EventPreview({ id, onDeleted }: { id: string; onDeleted?: (count: number) => void }) {
   const event = useEvent(id);
   const [payloadOpen, setPayloadOpen] = useState(false);
+  const deletion = useDeleteEvents();
+  const [pendingDelete, setPendingDelete] = useState<{ eventId: string; message: string }>();
+  const navigate = useNavigate();
+  const { language } = useLanguage();
+  const progressDialog = deletion.progress && <HistoryDeletionProgress status={deletion.progress} connectionLost={deletion.connectionLost} onCancel={deletion.cancel} onClose={() => {
+    const result = deletion.progress!;
+    deletion.closeProgress();
+    if (result.deletedCount > 0 || result.state === "Completed") {
+      if (onDeleted) onDeleted(result.deletedCount);
+      else navigate("/events");
+    }
+  }} />;
+  if (progressDialog) return progressDialog;
   if (event.isLoading)
     return (
       <div className="panel">
@@ -5221,8 +5299,21 @@ function EventPreview({ id }: { id: string }) {
   if (!event.data) return <ErrorBox />;
   const item = event.data;
   const details = eventDetailRows(item);
+  const removeRecord = () => {
+    const cascade = item.recordKind === "Detection" ? translateText("با حذف پردازش، تمام رکوردهای تریگر وابسته نیز حذف می‌شوند؛ حتی اگر خارج از این بازه باشند.", language) : "";
+    const question = language === "fa" ? `رکورد #${item.sequence} حذف شود؟\n${cascade}\nاین عملیات قابل بازگشت نیست.` : `Delete record #${item.sequence}?\n${cascade}\nThis cannot be undone.`;
+    setPendingDelete({ eventId: item.eventId, message: question });
+  };
+  const confirmDelete = () => {
+    if (!pendingDelete || deletion.isPending) return;
+    const eventId = pendingDelete.eventId;
+    setPendingDelete(undefined);
+    deletion.mutate({ eventId });
+  };
   return (
     <div className="panel event-preview">
+      {pendingDelete && <HistoryDeleteDialog message={pendingDelete.message} onConfirm={confirmDelete} onCancel={() => setPendingDelete(undefined)} />}
+      {deletion.error && <div className="history-delete-error" role="alert">{deletion.error.message}</div>}
       <div className="event-record-meta">
         <span><b>دوربین</b>{s(item.source.cameraName, s(item.source.cameraId, "—"))}</span>
         <span><b>ROI</b>{s(item.source.roiName, "—")}</span>
@@ -5235,8 +5326,19 @@ function EventPreview({ id }: { id: string }) {
           </span>
         ))}
         <span><b>Sequence</b>#{item.sequence}</span>
-        <span><b>Trigger</b>{Boolean(item.trigger.matched) ? "matched" : "stored"}</span>
+        {typeof item.source.sightingCount === "number" && <span><b>تعداد مشاهده</b>{item.source.sightingCount}</span>}
+        {typeof item.source.lastSeenAtUtc === "string" && <span><b>آخرین مشاهده</b>{fmtDate(item.source.lastSeenAtUtc)}</span>}
+        <span><b>نوع رکورد</b><EventRecordBadge kind={item.recordKind} /></span>
+        {item.scenarioName && <span><b>سناریو</b>{item.scenarioName}</span>}
+        {Object.entries(item.detectionIds ?? {}).map(([kind, detectionId]) => (
+          <span key={kind}><b>{kind === "plate" ? "رفرنس پلاک" : kind === "face" ? "رفرنس چهره" : "رفرنس کف دست"}</b><Link to={`/events/${detectionId}`}>#{detectionId} · مشاهدهٔ تشخیص</Link></span>
+        ))}
+        {item.source.notificationSuppressed === true && <span><b>اعلان</b>به علت فاصلهٔ زمانی ارسال نشد؛ رکورد محفوظ است</span>}
+        <span><b>Trigger</b>{item.recordKind === "Detection" ? "فقط ثبت تشخیص" : Boolean(item.trigger.matched) ? "matched" : "stored"}</span>
         <div className="event-record-meta-actions">
+          <Button variant="danger" icon={Trash2} disabled={deletion.isPending} onClick={removeRecord}>
+            {deletion.isPending ? "در حال حذف..." : "حذف این رکورد"}
+          </Button>
           <Button
             variant="soft"
             icon={FileJson}
@@ -5279,7 +5381,6 @@ function EventDetail() {
     <>
       <PageHead
         title="جزئیات رخداد"
-        description="فریم، کراپ‌ها، مشخصات جزئی تشخیص و payload کامل"
       />
       <EventPreview id={eventId ?? ""} />
     </>
@@ -5288,19 +5389,28 @@ function EventDetail() {
 
 function Triggers() {
   const query = useTriggers();
+  const settings = useSettings();
   const cameras = useCameras();
   const people = usePeople();
   const palmPeople = usePalmPeople();
   const mutation = useTriggerMutation();
   const client = useQueryClient();
   const [selected, setSelected] = useState<TriggerDefinition>();
+  const [view, setView] = useState<"triggers" | "scenarios">("triggers");
+  const [search, setSearch] = useState("");
+  const activeTrigger = selected ?? query.data?.items[0];
+  const filteredTriggers = (query.data?.items ?? []).filter((trigger) =>
+    trigger.name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()),
+  );
   const blank = (): TriggerDefinition => ({
     id: newId(),
     name: "تریگر جدید",
     enabled: true,
     cameraIds: [],
     taskIds: [],
-    kinds: ["PlateRecognition"],
+    kinds: [],
+    scenarioIds: [],
+    includeFace: true, includePlate: true, includePalm: true, includeArtifacts: true,
     cooldownSeconds: 0,
     actions: [{ type: "LiveEvent", enabled: true }],
   });
@@ -5312,39 +5422,64 @@ function Triggers() {
     },
   });
   return (
-    <>
-      <PageHead
-        title="تریگرها و کلاینت‌ها"
-        description="شرط‌ها داخل سرویس ارزیابی می‌شوند؛ قطع UI باعث از دست رفتن رخداد بین دو اتصال نمی‌شود."
-        action={
-          <Button icon={Plus} onClick={() => setSelected(blank())}>
+    <div className="triggers-page">
+      <header className="trigger-page-head">
+        <div>
+          <h1>تریگرها و کلاینت‌ها</h1>
+        </div>
+        {view === "triggers" && (
+          <Button icon={Plus} onClick={() => { mutation.reset(); setSelected(blank()); }}>
             تریگر جدید
           </Button>
-        }
-      />
-      <HistorySubscriptionEditor cameras={(cameras.data ?? []).filter((camera) => camera.enabled !== false)} />
+        )}
+      </header>
+      <div className="trigger-view-switch" role="group" aria-label="بخش تنظیمات تریگر">
+        <button type="button" aria-pressed={view === "triggers"} onClick={() => setView("triggers")}>
+          <BellRing size={21} />
+          <span><b>تریگرهای کلاینت</b></span>
+          <span className="trigger-count">{query.data?.items.length ?? 0}</span>
+        </button>
+        <button type="button" aria-pressed={view === "scenarios"} onClick={() => setView("scenarios")}>
+          <Radio size={21} />
+          <span><b>سناریوهای تشکیل رخداد</b></span>
+          <span className="trigger-count">{settings.data?.service.historySubscription.profiles.length ?? 0}</span>
+        </button>
+      </div>
+      <div hidden={view !== "scenarios"}>
+        <HistorySubscriptionEditor cameras={(cameras.data ?? []).filter((camera) => camera.enabled !== false)} />
+      </div>
+      <div hidden={view !== "triggers"}>
+      {(query.error || mutation.error || remove.error) && <ErrorBox message={(query.error ?? mutation.error ?? remove.error)?.message} />}
+      {mutation.isSuccess && <div className="trigger-notice" role="status"><CheckCircle2 size={18} />تریگر ذخیره شد.</div>}
       <div className="triggers-layout">
         <section className="panel trigger-list">
           <div className="panel-head compact">
             <div>
-              <h3>تعریف‌های سرویس</h3>
-              <span>{query.data?.items.length ?? 0} تریگر</span>
+              <h3>فهرست تریگرها</h3>
             </div>
           </div>
-          {query.data?.items.map((trigger) => (
+          <label className="trigger-search">
+            <Search size={18} />
+            <input aria-label="جست‌وجوی تریگر" placeholder="جست‌وجوی تریگر..." value={search} onChange={(event) => setSearch(event.target.value)} />
+          </label>
+          <div className="trigger-list-items">
+          {filteredTriggers.map((trigger) => (
             <button
-              className={`trigger-row ${selected?.id === trigger.id ? "selected" : ""}`}
+              type="button"
+              className={`trigger-row ${activeTrigger?.id === trigger.id ? "selected" : ""}`}
+              aria-pressed={activeTrigger?.id === trigger.id}
               key={trigger.id}
-              onClick={() => setSelected(clone(trigger))}
+              onClick={() => { mutation.reset(); setSelected(clone(trigger)); }}
             >
               <div className={`trigger-icon ${trigger.enabled ? "on" : ""}`}>
                 <BellRing size={17} />
               </div>
               <div>
-                <b>{trigger.name}</b>
+                <b translate="no">{trigger.name}</b>
                 <span>
-                  {trigger.kinds.join(" / ")} · cooldown{" "}
-                  {trigger.cooldownSeconds}s
+                  {trigger.enabled ? "فعال" : "غیرفعال"}
+                  <span aria-hidden="true"> · </span>
+                  {trigger.cooldownSeconds === 0 ? "بدون محدودیت تکرار" : <><span>فاصلهٔ اعلان:</span> {trigger.cooldownSeconds} <span>ثانیه</span></>}
                 </span>
               </div>
               <span
@@ -5352,23 +5487,26 @@ function Triggers() {
               />
             </button>
           ))}
-          {!query.data?.items.length && (
+          </div>
+          {query.isPending ? <Loading /> : !filteredTriggers.length && (
             <Empty
               icon={BellRing}
-              title="تریگری تعریف نشده"
-              text="برای ارسال LiveEvent یا webhook یک تریگر بسازید."
+              title={search ? "تریگری پیدا نشد" : "تریگری تعریف نشده"}
+              text={search ? "عبارت جست‌وجو را تغییر دهید." : undefined}
             />
           )}
         </section>
         <section className="trigger-editor">
-          {selected ? (
+          {activeTrigger ? (
             <TriggerEditor
-              trigger={selected}
+              trigger={activeTrigger}
               cameras={cameras.data ?? []}
               people={people.data ?? []}
               palmPeople={palmPeople.data ?? []}
+              scenarios={settings.data?.service.historySubscription.profiles ?? []}
+              busy={mutation.isPending || remove.isPending}
               exists={
-                query.data?.items.some((item) => item.id === selected.id) ??
+                query.data?.items.some((item) => item.id === activeTrigger.id) ??
                 false
               }
               onSave={(trigger) =>
@@ -5379,20 +5517,33 @@ function Triggers() {
                   trigger,
                 })
               }
-              onDelete={() => remove.mutate(selected.id)}
+              onDelete={() => remove.mutate(activeTrigger.id)}
             />
           ) : (
             <div className="panel editor-placeholder">
               <BellRing size={35} />
               <b>یک تریگر را انتخاب کنید</b>
-              <span>
-                LiveEvent، Webhook و کلاینت‌های مجاز از اینجا تنظیم می‌شوند.
-              </span>
             </div>
           )}
         </section>
       </div>
-    </>
+      </div>
+    </div>
+  );
+}
+
+function TriggerField({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  return <label className="field"><span>{label}</span>{children}{hint && <small className="trigger-field-help">{hint}</small>}</label>;
+}
+
+function TriggerOption({ label, hint, checked, onChange }: {
+  label: string; hint?: string; checked: boolean; onChange: (checked: boolean) => void;
+}) {
+  return (
+    <label className="trigger-option">
+      <input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} />
+      <span><b>{label}</b>{hint && <small>{hint}</small>}</span>
+    </label>
   );
 }
 
@@ -5402,9 +5553,11 @@ function HistorySubscriptionEditor({ cameras }: { cameras: CameraStatus[] }) {
   const [draft, setDraft] = useState<ClientSubscription>({ profiles: [] });
   const [activeProfileId, setActiveProfileId] = useState<string>();
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [saved, setSaved] = useState(false);
   const defaultProfile = (): ClientSubscriptionProfile => ({
     id: newId(), name: "سناریوی جدید", mode: "All", cameraIds: [], roiIds: [],
-    faceRequired: false, plateRequired: false, palmRequired: false,
+      faceRequired: false, plateRequired: true, palmRequired: false,
     includeFace: true, includePlate: true, includePalm: true,
     includeUnknownFace: true, includeUnknownPalm: true, includeArtifacts: true,
     windowMs: 1500, cooldownSeconds: 0,
@@ -5433,12 +5586,17 @@ function HistorySubscriptionEditor({ cameras }: { cameras: CameraStatus[] }) {
   const save = async () => {
     if (!settings.data) return;
     setSaving(true);
+    setSaveError("");
+    setSaved(false);
     try {
       await api.saveSettings({
         revision: settings.data.revision,
         service: { ...settings.data.service, historySubscription: draft },
       });
       await client.invalidateQueries({ queryKey: keys.settings });
+      setSaved(true);
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : "ذخیره سناریوها ناموفق بود.");
     } finally {
       setSaving(false);
     }
@@ -5450,21 +5608,24 @@ function HistorySubscriptionEditor({ cameras }: { cameras: CameraStatus[] }) {
   };
   return (
     <section className="panel client-subscription-panel">
-      <div className="panel-head compact">
+      <div className="panel-head trigger-section-head">
         <div>
-          <h3>subscription برنامه برای ثبت داخلی</h3>
-          <span>این پروفایل‌ها فقط تعیین می‌کنند کدام تشخیص‌ها در event store ثبت شوند؛ نمای کلی و تاریخچه بر اساس subscription فیلتر نمی‌شوند. تریگرها مسیر مستقل ارسال به کلاینت هستند.</span>
+          <h3>سناریوهای تشکیل رخداد</h3>
         </div>
         <div className="title-actions">
           <Button variant="soft" icon={Plus} onClick={addProfile}>سناریوی جدید</Button>
-          <Button icon={Save} onClick={() => void save()} disabled={saving || !settings.data}>{saving ? "در حال ذخیره..." : "ذخیره subscription"}</Button>
+          <Button icon={Save} onClick={() => void save()} disabled={saving || !settings.data}>{saving ? "در حال ذخیره..." : "ذخیره سناریوها"}</Button>
         </div>
       </div>
+      {(settings.error || saveError) && <ErrorBox message={saveError || settings.error?.message} />}
+      {saved && <div className="trigger-notice" role="status"><CheckCircle2 size={18} />سناریوها ذخیره شدند.</div>}
+      <div className="scenario-workspace">
       {draft.profiles.length > 0 && (
-        <div className="subscription-tabs" role="tablist" aria-label="سناریوهای subscription">
+        <div className="scenario-list" role="group" aria-label="انتخاب سناریو">
           {draft.profiles.map((profile) => (
-            <button className={`subscription-tab ${profile.id === activeId ? "active" : ""}`} key={profile.id} role="tab" aria-selected={profile.id === activeId} onClick={() => setActiveProfileId(profile.id)}>
-              <b>{cameraTitle(profile)}</b><small>{profile.name}</small>
+            <button type="button" className={`scenario-list-item ${profile.id === activeId ? "active" : ""}`} key={profile.id} aria-pressed={profile.id === activeId} onClick={() => setActiveProfileId(profile.id)}>
+              <Radio size={18} />
+              <span><b translate="no">{profile.name}</b><small translate="no">{cameraTitle(profile)}</small></span>
             </button>
           ))}
         </div>
@@ -5473,36 +5634,57 @@ function HistorySubscriptionEditor({ cameras }: { cameras: CameraStatus[] }) {
         {draft.profiles.filter((profile) => profile.id === activeId).map((profile) => (
           <div className="subscription-profile" key={profile.id}>
             <div className="subscription-profile-head">
-              <Field label="نام سناریو"><input value={profile.name} onChange={(e) => updateProfile(profile.id, { name: e.target.value })} /></Field>
-              <button className="icon-button danger-icon" title="حذف سناریو" onClick={() => removeProfile(profile.id)}><Trash2 size={15} /></button>
+              <div><h3 translate="no">{profile.name}</h3></div>
+              <Button variant="danger" icon={Trash2} onClick={() => removeProfile(profile.id)}>حذف سناریو</Button>
             </div>
-            <div className="form-grid">
-              <Field label="محور تشخیص">
+            <section className="trigger-section">
+              <h4>مشخصات و زمان‌بندی</h4>
+              <div className="form-grid">
+              <TriggerField label="نام سناریو"><input value={profile.name} onChange={(e) => updateProfile(profile.id, { name: e.target.value })} /></TriggerField>
+              <TriggerField label="شرط پایهٔ سناریو" >
                 <select value={profile.mode} onChange={(e) => updateProfile(profile.id, { mode: e.target.value as ClientSubscriptionProfile["mode"] })}>
-                  <option value="All">همهٔ تشخیص‌ها</option><option value="Plate">پلاک‌محور</option><option value="Palm">کف دست‌محور</option><option value="KnownFace">چهرهٔ شناخته‌شده</option><option value="KnownPalm">کف دست شناخته‌شده</option>
+                  <option value="All">هر تشخیص معتبر</option><option value="Plate">وجود پلاک</option><option value="Palm">وجود کف دست</option><option value="KnownFace">چهرهٔ شناخته‌شده</option><option value="KnownPalm">کف دست شناخته‌شده</option>
                 </select>
-              </Field>
-              <Field label="پنجره association (ms)"><input type="number" min="0" max="10000" step="100" value={profile.windowMs} onChange={(e) => updateProfile(profile.id, { windowMs: Number(e.target.value) })} /></Field>
-              <Field label="فاصله ثبت داخلی (sec)"><input type="number" min="0" max="3600" value={profile.cooldownSeconds} onChange={(e) => updateProfile(profile.id, { cooldownSeconds: Number(e.target.value) })} /></Field>
-              <Field label="چهره الزامی باشد"><Toggle checked={profile.faceRequired} onChange={(value) => updateProfile(profile.id, { faceRequired: value })} /></Field>
-              <Field label="پلاک الزامی باشد"><Toggle checked={profile.plateRequired} onChange={(value) => updateProfile(profile.id, { plateRequired: value })} /></Field>
-              <Field label="کف دست الزامی باشد"><Toggle checked={profile.palmRequired} onChange={(value) => updateProfile(profile.id, { palmRequired: value })} /></Field>
-              <Field label="ثبت چهره"><Toggle checked={profile.includeFace} onChange={(value) => updateProfile(profile.id, { includeFace: value })} /></Field>
-              <Field label="ثبت پلاک"><Toggle checked={profile.includePlate} onChange={(value) => updateProfile(profile.id, { includePlate: value })} /></Field>
-              <Field label="ثبت کف دست"><Toggle checked={profile.includePalm} onChange={(value) => updateProfile(profile.id, { includePalm: value })} /></Field>
-              <Field label="چهره ناشناس هم ثبت شود"><Toggle checked={profile.includeUnknownFace} onChange={(value) => updateProfile(profile.id, { includeUnknownFace: value })} /></Field>
-              <Field label="کف دست ناشناس هم ثبت شود"><Toggle checked={profile.includeUnknownPalm} onChange={(value) => updateProfile(profile.id, { includeUnknownPalm: value })} /></Field>
-              <Field label="تصاویر و artifacts هم ذخیره شود"><Toggle checked={profile.includeArtifacts} onChange={(value) => updateProfile(profile.id, { includeArtifacts: value })} /></Field>
-              <Field label="شناسه ROIها" hint="خالی یعنی همهٔ ROIها"><input value={profile.roiIds.join(", ")} onChange={(e) => updateProfile(profile.id, { roiIds: e.target.value.split(",").map((item) => item.trim()).filter(Boolean) })} placeholder="roi-1, roi-2" /></Field>
-            </div>
-            <div className="trigger-scope">
-              <b>دوربین‌های این سناریو</b>
-              <div>{cameras.map((camera) => <label key={camera.id} className="scope-chip"><input type="checkbox" checked={profile.cameraIds.includes(camera.id)} onChange={() => toggleCamera(profile, camera.id)} /><span>{camera.name}</span></label>)}</div>
-              <small>خالی‌بودن یعنی همهٔ دوربین‌ها. دوربینی که هیچ سناریوی subscription روی آن scope نشده باشد، همهٔ تشخیص‌های معتبر پردازش‌شده‌اش را ثبت می‌کند.</small>
-            </div>
+              </TriggerField>
+              <TriggerField label="بازهٔ ارتباط تشخیص‌ها (میلی‌ثانیه)" hint="۰ یعنی فقط یک تصویر"><input type="number" min="0" max="10000" step="100" value={profile.windowMs} onChange={(e) => updateProfile(profile.id, { windowMs: Number(e.target.value) })} /></TriggerField>
+              <TriggerField label="فاصلهٔ تکرار سناریو (ثانیه)" hint="۰ یعنی بدون محدودیت"><input type="number" min="0" max="3600" value={profile.cooldownSeconds} onChange={(e) => updateProfile(profile.id, { cooldownSeconds: Number(e.target.value) })} /></TriggerField>
+              </div>
+            </section>
+            <section className="trigger-section">
+              <h4>تشخیص‌های الزامی</h4>
+              <div className="trigger-options three-columns">
+                <TriggerOption label="چهره" checked={profile.faceRequired || profile.mode === "KnownFace"} onChange={(value) => updateProfile(profile.id, { faceRequired: value, ...(value === false && profile.mode === "KnownFace" ? { mode: "All" } : {}) })} />
+                <TriggerOption label="پلاک" checked={profile.plateRequired || profile.mode === "Plate"} onChange={(value) => updateProfile(profile.id, { plateRequired: value, ...(value === false && profile.mode === "Plate" ? { mode: "All" } : {}) })} />
+                <TriggerOption label="کف دست" checked={profile.palmRequired || profile.mode === "Palm" || profile.mode === "KnownPalm"} onChange={(value) => updateProfile(profile.id, { palmRequired: value, ...(value === false && (profile.mode === "Palm" || profile.mode === "KnownPalm") ? { mode: "All" } : {}) })} />
+              </div>
+              <div className="trigger-options">
+                <TriggerOption label="پذیرش چهرهٔ ناشناس" checked={profile.includeUnknownFace} onChange={(value) => updateProfile(profile.id, { includeUnknownFace: value })} />
+                <TriggerOption label="پذیرش کف دست ناشناس" checked={profile.includeUnknownPalm} onChange={(value) => updateProfile(profile.id, { includeUnknownPalm: value })} />
+              </div>
+            </section>
+            <section className="trigger-section">
+              <h4>اطلاعات تکمیلی رخداد</h4>
+              <div className="trigger-options">
+                <TriggerOption label="چهرهٔ تکمیلی" checked={profile.includeFace} onChange={(value) => updateProfile(profile.id, { includeFace: value })} />
+                <TriggerOption label="پلاک تکمیلی" checked={profile.includePlate} onChange={(value) => updateProfile(profile.id, { includePlate: value })} />
+                <TriggerOption label="کف دست تکمیلی" checked={profile.includePalm} onChange={(value) => updateProfile(profile.id, { includePalm: value })} />
+                <TriggerOption label="تصاویر تشخیص‌ها" checked={profile.includeArtifacts} onChange={(value) => updateProfile(profile.id, { includeArtifacts: value })} />
+              </div>
+            </section>
+            <section className="trigger-section">
+              <h4>محدودهٔ سناریو</h4>
+              <div className="trigger-scope">
+                <b>دوربین‌های این سناریو</b>
+                <small>خالی یعنی همهٔ دوربین‌ها</small>
+                <div>{cameras.map((camera) => <label key={camera.id} className="scope-chip"><input type="checkbox" checked={profile.cameraIds.includes(camera.id)} onChange={() => toggleCamera(profile, camera.id)} /><span translate="no">{camera.name}</span></label>)}</div>
+                {!cameras.length && <p>دوربین فعالی وجود ندارد.</p>}
+              </div>
+              <TriggerField label="شناسهٔ ناحیه‌ها (ROI)" hint="شناسه‌ها را با کاما جدا کنید. خالی یعنی همهٔ ناحیه‌ها."><input dir="ltr" value={profile.roiIds.join(", ")} onChange={(e) => updateProfile(profile.id, { roiIds: e.target.value.split(",").map((item) => item.trim()).filter(Boolean) })} placeholder="roi-1, roi-2" /></TriggerField>
+            </section>
           </div>
         ))}
-        {!draft.profiles.length && <Empty icon={Radio} title="سناریویی تعریف نشده" text="در این حالت همهٔ تشخیص‌های معتبر پردازش‌شده در تاریخچه ثبت می‌شوند." />}
+        {!draft.profiles.length && <Empty icon={Radio} title="سناریویی تعریف نشده"  />}
+      </div>
       </div>
     </section>
   );
@@ -5512,6 +5694,8 @@ function TriggerEditor({
   cameras,
   people,
   palmPeople,
+  scenarios,
+  busy,
   exists,
   onSave,
   onDelete,
@@ -5520,6 +5704,8 @@ function TriggerEditor({
   cameras: CameraStatus[];
   people: FaceIdentity[];
   palmPeople: PalmIdentity[];
+  scenarios: ClientSubscriptionProfile[];
+  busy: boolean;
   exists: boolean;
   onSave: (trigger: TriggerDefinition) => void;
   onDelete: () => void;
@@ -5573,81 +5759,76 @@ function TriggerEditor({
         ? draft.cameraIds.filter((item) => item !== id)
         : [...draft.cameraIds, id],
     );
-  const addAction = () =>
-    update("actions", [
-      ...draft.actions,
-      { type: "Webhook", target: "", enabled: true },
-    ]);
   return (
     <section className="panel trigger-form">
-      <div className="panel-head">
+      <div className="panel-head trigger-section-head">
         <div>
           <h3>تنظیم تریگر</h3>
-          <span>
-            {exists ? "ویرایش تعریف موجود" : "تعریف جدید"} · همهٔ فیلترها در
-            runtime سرویس اعمال می‌شوند.
-          </span>
+          <span>{exists ? "ویرایش تعریف موجود" : "تعریف جدید"}</span>
         </div>
-        <Toggle
+        <TriggerOption label="تریگر فعال باشد"
           checked={draft.enabled}
           onChange={(value) => update("enabled", value)}
         />
       </div>
-      {testResult && (
-        <div className={`invocation-test-result ${testResult.matched ? "success" : "failure"}`}>
-          <Badge tone={testResult.matched ? "green" : "red"}>{testResult.matched ? "منطبق" : "منطبق نیست"}</Badge>
-          <span>آخرین رخداد #{testResult.sequence}</span>
-          <span>{testResult.eventType} · {testResult.scenario}</span>
-          <code>{testResult.reason}</code>
-        </div>
-      )}
+      <section className="trigger-section">
+      <h4>مشخصات و اعلان</h4>
       <div className="form-grid">
-        <Field label="نام تریگر" wide>
+        <TriggerField label="نام تریگر">
           <input
             value={draft.name}
             onChange={(e) => update("name", e.target.value)}
           />
-        </Field>
-        <Field label="شناسه Trigger" hint="برای اتصال کلاینت و Invocation">
-          <div className="trigger-id-control">
-            <input dir="ltr" readOnly value={draft.id} />
-            <Button variant="ghost" icon={Copy} onClick={() => void copyTriggerId()} title="کپی شناسه">
-              {copyNotice ? "کپی شد" : "کپی"}
-            </Button>
-          </div>
-        </Field>
-        <Field label="سناریو">
+        </TriggerField>
+        <TriggerField label="فاصلهٔ اعلان تریگر (ثانیه)" hint="۰ یعنی بدون محدودیت">
+          <input type="number" min="0" value={draft.cooldownSeconds} onChange={(e) => update("cooldownSeconds", Number(e.target.value))} />
+        </TriggerField>
+      </div>
+      </section>
+      <section className="trigger-section">
+        <h4>رخدادهای موردنیاز</h4>
+        <div className="trigger-scope">
+          <b>سناریوهای موردنیاز کلاینت</b>
+          <small>انتخاب خالی یعنی دریافت همهٔ سناریوهای کامل.</small>
+          <div>{scenarios.map((scenario) => <label key={scenario.id} className="scope-chip"><input type="checkbox" checked={(draft.scenarioIds ?? []).includes(scenario.id)} onChange={() => update("scenarioIds", (draft.scenarioIds ?? []).includes(scenario.id) ? (draft.scenarioIds ?? []).filter(id => id !== scenario.id) : [...(draft.scenarioIds ?? []), scenario.id])} /><span translate="no">{scenario.name}</span></label>)}</div>
+          {!scenarios.length && <p>ابتدا در بخش سناریوهای تشکیل رخداد، یک سناریو تعریف کنید.</p>}
+        </div>
+        <div className="trigger-scope">
+          <b>محدودکردن به دوربین‌ها</b>
+          <small>خالی‌بودن یعنی همهٔ دوربین‌ها</small>
+          <div>{cameras.map((camera) => <label key={camera.id} className="scope-chip"><input type="checkbox" checked={draft.cameraIds.includes(camera.id)} onChange={() => toggleCamera(camera.id)} /><span translate="no">{camera.name}</span></label>)}</div>
+          {!cameras.length && <p>دوربینی تعریف نشده است.</p>}
+        </div>
+      </section>
+      <section className="trigger-section">
+        <h4>محتوای اعلان</h4>
+        <div className="trigger-options">{([['includePlate', 'اطلاعات پلاک'], ['includeFace', 'اطلاعات چهره'], ['includePalm', 'اطلاعات کف دست'], ['includeArtifacts', 'تصاویر']] as const).map(([key, label]) => <TriggerOption key={key} label={label} checked={draft[key] !== false} onChange={value => update(key, value)} />)}</div>
+      </section>
+      <details className="trigger-section trigger-advanced" key={`filters-${trigger.id}`}>
+        <summary><span><b>فیلترهای تکمیلی</b></span><span className="trigger-detail-state">{draft.kinds.length > 0 || draft.labelEquals || draft.plateTextEquals || draft.minimumConfidence != null || draft.identityId ? "دارای فیلتر" : "اختیاری"}</span><ChevronDown size={18} /></summary>
+        <div className="form-grid">
+        <TriggerField label="فیلتر تکمیلی نوع تشخیص">
           <select
-            value={draft.kinds[0] ?? "PlateRecognition"}
-            onChange={(e) => update("kinds", [e.target.value])}
+            value={draft.kinds[0] ?? ""}
+            onChange={(e) => update("kinds", e.target.value ? [e.target.value] : [])}
           >
-            <option>PlateRecognition</option>
-            <option>FaceRecognition</option>
-            <option>PlateFaceMatch</option>
-            <option>PalmRecognition</option>
-            <option>PalmUnknown</option>
-            <option>PlatePalmMatch</option>
+            <option value="">همهٔ انواع سناریو</option>
+            <option value="PlateRecognition">تشخیص پلاک</option>
+            <option value="FaceRecognition">تشخیص چهره</option>
+            <option value="PlateFaceMatch">پلاک و چهره</option>
+            <option value="PalmRecognition">تشخیص کف دست</option>
+            <option value="PalmUnknown">کف دست ناشناس</option>
+            <option value="PlatePalmMatch">پلاک و کف دست</option>
           </select>
-        </Field>
-        <Field
-          label="History event cooldown (sec)"
-          hint="0 یعنی بدون محدودیت تاریخچه؛ کلید بر اساس سناریوی همین تریگر ساخته می‌شود"
-        >
-          <input
-            type="number"
-            min="0"
-            value={draft.cooldownSeconds}
-            onChange={(e) => update("cooldownSeconds", Number(e.target.value))}
-          />
-        </Field>
-        <Field label="Label equals">
+        </TriggerField>
+        <TriggerField label="برچسب تشخیص" hint="تطبیق دقیق با برچسب">
           <input
             value={draft.labelEquals ?? ""}
             onChange={(e) => update("labelEquals", e.target.value || undefined)}
             placeholder="اختیاری"
           />
-        </Field>
-        <Field label="Plate text equals">
+        </TriggerField>
+        <TriggerField label="متن پلاک" hint="تطبیق دقیق با متن پلاک">
           <input
             value={draft.plateTextEquals ?? ""}
             onChange={(e) =>
@@ -5655,8 +5836,8 @@ function TriggerEditor({
             }
             placeholder="اختیاری"
           />
-        </Field>
-        <Field label="Minimum confidence">
+        </TriggerField>
+        <TriggerField label="حداقل اطمینان" hint="عددی بین ۰ و ۱؛ خالی یعنی بدون فیلتر">
           <input
             type="number"
             min="0"
@@ -5670,8 +5851,8 @@ function TriggerEditor({
               )
             }
           />
-        </Field>
-        <Field label="Face / Palm identity">
+        </TriggerField>
+        <TriggerField label="هویت چهره یا کف دست">
           <select
             value={draft.identityId ?? ""}
             onChange={(e) => update("identityId", e.target.value || undefined)}
@@ -5680,103 +5861,53 @@ function TriggerEditor({
             {people
               .filter((item) => !item.isUnknown)
               .map((person) => (
-                <option key={person.id} value={person.id}>
+                <option key={person.id} value={person.id} translate="no">
                   #{person.personNumber} {person.name}
                 </option>
               ))}
             {palmPeople
               .filter((item) => item.samples.length > 0 && !item.isUnknown)
               .map((person) => (
-                <option key={`palm-${person.id}`} value={person.id}>
+                <option key={`palm-${person.id}`} value={person.id} translate="no">
                   #{person.personNumber} {person.name} (Palm)
                 </option>
               ))}
           </select>
-        </Field>
+        </TriggerField>
       </div>
-      <div className="trigger-scope">
-        <b>محدودکردن به دوربین‌ها</b>
-        <div>
-          {cameras.map((camera) => (
-            <label key={camera.id} className="scope-chip">
-              <input
-                type="checkbox"
-                checked={draft.cameraIds.includes(camera.id)}
-                onChange={() => toggleCamera(camera.id)}
-              />
-              <span>{camera.name}</span>
-            </label>
-          ))}
-        </div>
-        <small>خالی‌بودن یعنی همهٔ دوربین‌ها</small>
-      </div>
-      <div className="action-box actions-editor">
-        <div>
-          <b>کانال‌های اعلان</b>
-          <span>
-            کلاینت‌ها با SignalR replay می‌شوند؛ Webhook برای سیستم‌های بیرونی
-            است.
-          </span>
-        </div>
-        {draft.actions.map((action, index) => (
-          <div className="action-row" key={index}>
-            <select
-              value={action.type}
-              onChange={(e) => {
-                const actions = [...draft.actions];
-                actions[index] = { ...action, type: e.target.value };
-                update("actions", actions);
-              }}
-            >
-              <option>LiveEvent</option>
-              <option>Webhook</option>
-              <option>WindowsEvent</option>
-            </select>
-            <input
-              dir="ltr"
-              placeholder="target / URL"
-              value={action.target ?? ""}
-              onChange={(e) => {
-                const actions = [...draft.actions];
-                actions[index] = { ...action, target: e.target.value };
-                update("actions", actions);
-              }}
-            />
-            <Toggle
-              checked={action.enabled}
-              onChange={(value) => {
-                const actions = [...draft.actions];
-                actions[index] = { ...action, enabled: value };
-                update("actions", actions);
-              }}
-            />
-            <button
-              className="icon-button danger-icon"
-              onClick={() =>
-                update(
-                  "actions",
-                  draft.actions.filter((_, i) => i !== index),
-                )
-              }
-            >
-              <Trash2 size={14} />
-            </button>
+      </details>
+      <details className="trigger-section trigger-advanced" key={`client-${trigger.id}`}>
+        <summary><span><b>اتصال کلاینت</b></span><ChevronDown size={18} /></summary>
+        <div className="trigger-client-info">
+          <div className="field">
+            <label htmlFor="trigger-client-id">شناسهٔ تریگر</label>
+            <div className="trigger-id-control">
+              <input id="trigger-client-id" dir="ltr" readOnly value={draft.id} />
+              <Button variant="soft" icon={Copy} onClick={() => void copyTriggerId()} title="کپی شناسه">{copyNotice ? "کپی شد" : "کپی"}</Button>
+            </div>
           </div>
-        ))}
-        <Button variant="soft" icon={Plus} onClick={addAction}>
-          کانال جدید
-        </Button>
-      </div>
+        </div>
+      </details>
+      {testResult && (
+        <div className={`trigger-test-result ${testResult.matched ? "success" : "failure"}`} role="status">
+          <Badge tone={testResult.matched ? "green" : "red"}>{testResult.matched ? "منطبق" : "منطبق نیست"}</Badge>
+          <span><span>آخرین رخداد</span> #{testResult.sequence}</span>
+          <span translate="no">{testResult.eventType} · {testResult.scenario}</span>
+          <p translate="no">{testResult.reason}</p>
+        </div>
+      )}
       <div className="form-actions">
-        <Button variant="danger" icon={Trash2} onClick={onDelete}>
+        <Button variant="danger" icon={Trash2} onClick={onDelete} disabled={busy || !exists}>
           حذف تریگر
         </Button>
-        <Button variant="soft" icon={Play} onClick={() => void testTrigger()} disabled={testBusy || !exists}>
-          {!exists ? "ابتدا ذخیره کنید" : testBusy ? "در حال تست..." : "تست آخرین رخداد"}
-        </Button>
-        <Button icon={Save} onClick={() => onSave(draft)}>
-          ذخیره تریگر
-        </Button>
+        <div className="trigger-save-actions">
+          <Button variant="soft" icon={Play} title="تست شرط آخرین سناریوی کامل" onClick={() => void testTrigger()} disabled={testBusy || busy || !exists}>
+            {!exists ? "ابتدا ذخیره کنید" : testBusy ? "در حال تست..." : "تست آخرین رخداد"}
+          </Button>
+          <Button icon={Save} onClick={() => onSave(draft)} disabled={busy}>
+            {busy ? "در حال ذخیره..." : "ذخیره تریگر"}
+          </Button>
+        </div>
       </div>
     </section>
   );
@@ -6021,7 +6152,7 @@ function Invocations() {
   };
   return (
     <>
-      <PageHead title="فراخوانی‌ها" description="اتصال رویدادهای تشخیص به Web API یا دستور SQL، با زنجیره، فیلتر و لاگ پایدار" />
+      <PageHead title="فراخوانی‌ها"  />
       <div className="invocations-layout">
         <section className="panel invocation-list-panel">
           <div className="panel-head compact"><div><h3>تعریف‌ها</h3><span>{items.length} فراخوانی</span></div><Button icon={Plus} onClick={() => { const item = blankInvocation(); setDraft(item); setSelectedId(item.id); setIsNew(true); }}>جدید</Button></div>
@@ -6031,8 +6162,8 @@ function Invocations() {
           </div>
         </section>
         <section className="panel invocation-editor">
-          {!draft ? <Empty icon={Zap} title="یک مورد را انتخاب کنید" text="تنظیمات فراخوانی و Mapping اینجا نمایش داده می‌شود." /> : <>
-            <div className="panel-head"><div><h3>تعریف فراخوانی</h3><span>فیلتر، مقصد، Mapping و روند اجرا</span></div><div className="head-actions"><Button variant="soft" icon={Play} onClick={testLatest} disabled={testBusy || isNew}>{testBusy ? "در حال تست..." : "تست آخرین رکورد"}</Button><Button variant="danger" onClick={remove}>حذف</Button><Button variant="primary" icon={Save} onClick={save} disabled={mutation.isPending}>ذخیره</Button></div></div>
+          {!draft ? <Empty icon={Zap} title="یک مورد را انتخاب کنید"  /> : <>
+            <div className="panel-head"><div><h3>تعریف فراخوانی</h3></div><div className="head-actions"><Button variant="soft" icon={Play} onClick={testLatest} disabled={testBusy || isNew}>{testBusy ? "در حال تست..." : "تست آخرین رکورد"}</Button><Button variant="danger" onClick={remove}>حذف</Button><Button variant="primary" icon={Save} onClick={save} disabled={mutation.isPending}>ذخیره</Button></div></div>
             <div className="invocation-form">
               {testResult && <div className={`invocation-test-result ${testResult.success ? "success" : "failure"}`}><Badge tone={testResult.success ? "green" : "red"}>{testResult.success ? "موفق" : "ناموفق"}</Badge><span>آخرین رکورد #{testResult.latestSequence}</span>{testResult.responseStatusCode !== undefined && <span>HTTP {testResult.responseStatusCode}</span>}<code>{testResult.error || testResult.responseBody || "بدون پاسخ متنی"}</code></div>}
               {testResult && !testResult.success && <div className="invocation-test-debug"><div><b>Request</b><code dir="ltr">{testResult.method} {testResult.target}</code></div><div><b>Payload</b><pre dir="ltr">{testResult.requestPayload || "بدون Payload"}</pre></div>{testResult.responseBody && <div><b>Response</b><pre dir="ltr">{testResult.responseBody}</pre></div>}</div>}
@@ -6048,13 +6179,13 @@ function Invocations() {
                 <h4>مقصد Web API</h4><div className="form-grid invocation-web-grid"><Field label="URL" wide><input dir="ltr" value={draft.web.url} onChange={(e) => updateWeb({ url: e.target.value })} placeholder="https://server/api/detections" /></Field><Field label="متد"><select value={draft.web.method} onChange={(e) => updateWeb({ method: e.target.value })}><option>POST</option><option>GET</option></select></Field><Field label="Content-Type"><select value={draft.web.contentType} onChange={(e) => updateWeb({ contentType: e.target.value })}><option>application/json</option><option>application/x-www-form-urlencoded</option></select></Field><Field label="احراز هویت"><select value={draft.web.authenticationType} onChange={(e) => updateWeb({ authenticationType: e.target.value })}><option>None</option><option>Bearer</option><option>ApiKey</option><option>Basic</option></select></Field><Field label="Token / مقدار"><input dir="ltr" type="password" value={draft.web.authenticationValue} onChange={(e) => updateWeb({ authenticationValue: e.target.value })} /></Field></div>
               </div> : <div className="invocation-destination"><h4>مقصد SQL</h4><div className="form-grid invocation-sql-grid"><Field label="Provider"><select value={draft.sql.provider} onChange={(e) => updateSql({ provider: e.target.value })}><option>Sqlite</option><option>SqlServer</option></select></Field><Field label="نوع دستور"><select value={draft.sql.commandType} onChange={(e) => updateSql({ commandType: e.target.value })}><option>Text</option><option>StoredProcedure</option></select></Field><Field label="Connection String" wide><input dir="ltr" value={draft.sql.connectionString} onChange={(e) => updateSql({ connectionString: e.target.value })} /></Field><Field label="دستور / نام Procedure" wide><textarea dir="ltr" rows={3} value={draft.sql.commandText} onChange={(e) => updateSql({ commandText: e.target.value })} placeholder="EXEC dbo.SaveDetection @plateNumber, @frameBase64" /></Field></div></div>}
               <div className="invocation-destination"><h4>فیلتر اجرا</h4><div className="camera-filter"><span>دوربین‌ها:</span>{(cameras.data ?? []).map((camera) => <label key={camera.id} className="scope-chip"><input type="checkbox" checked={draft.cameraIds.includes(camera.id)} onChange={() => toggleCamera(camera.id)} />{camera.name}</label>)}{!(cameras.data ?? []).length && <small>دوربینی پیدا نشد</small>}</div><div className="form-grid invocation-filter-grid"><Field label="فقط تریگر؟"><select value={draft.triggered === null || draft.triggered === undefined ? "all" : draft.triggered ? "yes" : "no"} onChange={(e) => update({ triggered: e.target.value === "all" ? null : e.target.value === "yes" })}><option value="all">همه رکوردها</option><option value="yes">فقط همراه تریگر</option><option value="no">فقط معمولی</option></select></Field><Field label="حداقل Confidence"><input type="number" min="0" max="100" value={draft.minimumConfidence ?? ""} onChange={(e) => update({ minimumConfidence: e.target.value === "" ? null : Number(e.target.value) })} /></Field><Field label="پلاک مشخص"><input dir="ltr" value={draft.plateTextEquals ?? ""} onChange={(e) => update({ plateTextEquals: e.target.value || null })} /></Field><Field label="نوع رخدادها"><InvocationEventTypeSelect value={draft.eventTypes} onChange={(eventTypes) => update({ eventTypes })} /></Field><Field label="شناسه تریگرها" hint="با کاما جدا کنید"><input dir="ltr" value={draft.triggerIds.join(", ")} onChange={(e) => update({ triggerIds: e.target.value.split(",").map((item) => item.trim()).filter(Boolean) })} /></Field></div></div>
-              <div className="invocation-destination"><div className="section-title-row"><div><h4>Mapping ورودی</h4><small>منبع داده را از فهرست انتخاب کنید؛ برای DTO دارای byte[]، Content-Type را روی JSON بگذارید تا تصویر به Base64 استاندارد تبدیل شود.</small></div><Button variant="soft" icon={Plus} onClick={addMapping}>فیلد</Button></div><div className="mapping-list">{draft.mappings.map((mapping, index) => <div className="mapping-row" key={`${index}-${mapping.target}`}><input dir="ltr" placeholder="فیلد مقصد" value={mapping.target} onChange={(e) => patchMapping(index, { target: e.target.value })} /><span>←</span><InvocationSourceSelect value={mapping.source} onChange={(source) => patchMapping(index, { source })} /><input placeholder="مقدار پیش‌فرض" value={mapping.defaultValue ?? ""} onChange={(e) => patchMapping(index, { defaultValue: e.target.value })} /><button className="icon-button" onClick={() => removeMapping(index)}><Trash2 size={15} /></button></div>)}</div></div>
+              <div className="invocation-destination"><div className="section-title-row"><div><h4>Mapping ورودی</h4></div><Button variant="soft" icon={Plus} onClick={addMapping}>فیلد</Button></div><div className="mapping-list">{draft.mappings.map((mapping, index) => <div className="mapping-row" key={`${index}-${mapping.target}`}><input dir="ltr" placeholder="فیلد مقصد" value={mapping.target} onChange={(e) => patchMapping(index, { target: e.target.value })} /><span>←</span><InvocationSourceSelect value={mapping.source} onChange={(source) => patchMapping(index, { source })} /><input placeholder="مقدار پیش‌فرض" value={mapping.defaultValue ?? ""} onChange={(e) => patchMapping(index, { defaultValue: e.target.value })} /><button className="icon-button" onClick={() => removeMapping(index)}><Trash2 size={15} /></button></div>)}</div></div>
               <div className="form-grid invocation-retry-grid"><Field label="Timeout (ثانیه)"><input type="number" min="1" value={draft.timeoutSeconds} onChange={(e) => update({ timeoutSeconds: Number(e.target.value) || 15 })} /></Field><Field label="تعداد Retry"><input type="number" min="0" value={draft.maxRetries} onChange={(e) => update({ maxRetries: Number(e.target.value) || 0 })} /></Field><Field label="فاصله Retry (ثانیه)"><input type="number" min="1" value={draft.retryDelaySeconds} onChange={(e) => update({ retryDelaySeconds: Number(e.target.value) || 30 })} /></Field></div>
             </div>
           </>}
         </section>
       </div>
-      <section className="panel invocation-log-panel"><div className="panel-head compact"><div><h3>لاگ نتیجه فراخوانی‌ها</h3><span>درخواست، پاسخ، خطا و تعداد تلاش‌ها در SQLite ذخیره می‌شود.</span></div><Button variant="ghost" icon={RefreshCw} onClick={() => void logs.refetch()}>به‌روزرسانی</Button></div><div className="invocation-log-list"><div className="invocation-log-row invocation-log-head"><span>وضعیت</span><span>فراخوانی</span><span>روش</span><span>زمان وقوع رخداد</span><span>زمان پایان ارسال</span><span>مدت ارسال</span><span>تلاش</span><span>پاسخ</span><span /></div>{(logs.data ?? []).slice(0, 30).map((log) => { const completedAtUtc = effectiveInvocationCompletedAt(log); return <div className="invocation-log-row" key={log.logId}><Badge tone={log.status === "Succeeded" ? "green" : log.status === "Failed" ? "red" : "amber"}>{log.status}</Badge><b>{log.invocationName}</b><span>{log.method}</span><small title={log.occurredAtUtc}>{fmtUtcDate(log.occurredAtUtc)}</small><small title={completedAtUtc}>{fmtUtcDate(completedAtUtc)}</small><small>{fmtSendDuration(log.occurredAtUtc, completedAtUtc)}</small><small>تلاش {log.attempt}</small><code title={log.error || log.responseBody || ""}>{log.error || log.responseBody || "بدون پاسخ متنی"}</code>{log.status === "Failed" && <Button variant="ghost" onClick={() => void api.retryInvocationJob(log.jobId).then(() => logs.refetch())}>تلاش مجدد</Button>}</div> })}{!logs.data?.length && <Empty icon={Database} title="لاگی وجود ندارد" text="بعد از ثبت اولین تشخیص، نتیجه اینجا نمایش داده می‌شود." />}</div></section>
+      <section className="panel invocation-log-panel"><div className="panel-head compact"><div><h3>لاگ نتیجه فراخوانی‌ها</h3></div><Button variant="ghost" icon={RefreshCw} onClick={() => void logs.refetch()}>به‌روزرسانی</Button></div><div className="invocation-log-list"><div className="invocation-log-row invocation-log-head"><span>وضعیت</span><span>فراخوانی</span><span>روش</span><span>زمان وقوع رخداد</span><span>زمان پایان ارسال</span><span>مدت ارسال</span><span>تلاش</span><span>پاسخ</span><span /></div>{(logs.data ?? []).slice(0, 30).map((log) => { const completedAtUtc = effectiveInvocationCompletedAt(log); return <div className="invocation-log-row" key={log.logId}><Badge tone={log.status === "Succeeded" ? "green" : log.status === "Failed" ? "red" : "amber"}>{log.status}</Badge><b>{log.invocationName}</b><span>{log.method}</span><small title={log.occurredAtUtc}>{fmtUtcDate(log.occurredAtUtc)}</small><small title={completedAtUtc}>{fmtUtcDate(completedAtUtc)}</small><small>{fmtSendDuration(log.occurredAtUtc, completedAtUtc)}</small><small>تلاش {log.attempt}</small><code title={log.error || log.responseBody || ""}>{log.error || log.responseBody || "بدون پاسخ متنی"}</code>{log.status === "Failed" && <Button variant="ghost" onClick={() => void api.retryInvocationJob(log.jobId).then(() => logs.refetch())}>تلاش مجدد</Button>}</div> })}{!logs.data?.length && <Empty icon={Database} title="لاگی وجود ندارد"  />}</div></section>
     </>
   );
 }
@@ -6096,7 +6227,6 @@ function SettingsPage() {
     <>
       <PageHead
         title="تنظیمات سرویس"
-        description="تنظیمات runtime، نگهداری، امنیت، مدل‌ها و reload مدیریت سرویس."
         action={
           <div className="title-actions">
             <Button
@@ -6158,7 +6288,6 @@ function SettingsPage() {
             <div className="settings-sections">
               <SettingLine
                 label="شروع خودکار دوربین‌ها"
-                text="پس از شروع سرویس دوربین‌های تنظیم‌شده اجرا شوند."
                 control={
                   <Toggle
                     checked={service.runtime.autoStartCameras}
@@ -6176,7 +6305,6 @@ function SettingsPage() {
               />
               <SettingLine
                 label="Preview FPS"
-                text="سقف rendering مستقل از inference."
                 control={
                   <input
                     className="small-input"
@@ -6195,13 +6323,15 @@ function SettingsPage() {
                 }
               />
               <SettingLine
-                label="Max event queue"
-                text="ظرفیت صف رخداد پایدار قبل از اعمال backpressure."
+                label="ظرفیت صف ثبت تشخیص"
+                text="۱ تا ۸"
                 control={
                   <input
                     className="small-input"
                     type="number"
-                    value={service.runtime.maxEventQueueLength}
+                    min="1"
+                    max="8"
+                    value={Math.min(8, Math.max(1, service.runtime.maxEventQueueLength))}
                     onChange={(e) =>
                       setService({
                         ...service,
@@ -6215,30 +6345,7 @@ function SettingsPage() {
                 }
               />
               <SettingLine
-                label="Max association window (ms)"
-                text="حداکثر بازهٔ اتصال پلاک و چهره در event مشترک."
-                control={
-                  <input
-                    className="small-input"
-                    type="number"
-                    min="0"
-                    max="10000"
-                    value={service.association.maxWindowMs}
-                    onChange={(e) =>
-                      setService({
-                        ...service,
-                        association: {
-                          ...service.association,
-                          maxWindowMs: Number(e.target.value),
-                        },
-                      })
-                    }
-                  />
-                }
-              />
-              <SettingLine
                 label="Association فقط داخل همان ROI"
-                text="از اتصال پلاک و چهرهٔ دو ROI متفاوت جلوگیری شود."
                 control={
                   <Toggle
                     checked={service.association.requireSameRoi}
@@ -6260,14 +6367,12 @@ function SettingsPage() {
             <div className="panel-head">
               <div>
                 <h3>Retention</h3>
-                <span>پاک‌سازی دوره‌ای metadata و evidence</span>
               </div>
               <Archive size={18} />
             </div>
             <div className="settings-sections">
               <SettingLine
-                label="Event retention"
-                text="مدت نگهداری رخدادها"
+                label="نگهداری رخدادها (روز)"
                 control={
                   <input
                     className="small-input"
@@ -6286,8 +6391,7 @@ function SettingsPage() {
                 }
               />
               <SettingLine
-                label="Artifact retention"
-                text="مدت نگهداری frame/cropها"
+                label="نگهداری تصاویر (روز)"
                 control={
                   <input
                     className="small-input"
@@ -6306,8 +6410,7 @@ function SettingsPage() {
                 }
               />
               <SettingLine
-                label="Webhook retry"
-                text="مدت retry کانال‌های بیرونی"
+                label="تلاش مجدد ارسال (روز)"
                 control={
                   <input
                     className="small-input"
@@ -6335,7 +6438,6 @@ function SettingsPage() {
             <div className="panel-head">
               <div>
                 <h3>HTTP listener</h3>
-                <span>آدرس‌هایی که سرویس روی آن‌ها listen می‌کند</span>
               </div>
               <Wifi size={18} />
             </div>
@@ -6364,7 +6466,7 @@ function SettingsPage() {
               <div className="setting-line">
                 <div>
                   <b>CORS origins</b>
-                  <span>هر origin UI جداگانه در یک خط؛ برای SignalR هم استفاده می‌شود. تغییر پس از restart سرویس اعمال می‌شود.</span>
+                  <span>هر آدرس در یک خط؛ نیازمند راه‌اندازی مجدد سرویس</span>
                 </div>
                 <textarea
                   className="url-box"
@@ -6386,7 +6488,6 @@ function SettingsPage() {
             <div className="panel-head">
               <div>
                 <h3>API security</h3>
-                <span>کلید برای کلاینت‌های remote</span>
               </div>
               <ShieldCheck size={18} />
             </div>
@@ -6394,7 +6495,6 @@ function SettingsPage() {
               <div className="setting-line">
                 <div>
                   <b>Allow loopback without API key</b>
-                  <span>برای توسعه روی 127.0.0.1</span>
                 </div>
                 <Toggle
                   checked={service.security.allowLoopbackWithoutApiKey}
@@ -6436,7 +6536,6 @@ function SettingsPage() {
             <div className="panel-head">
               <div>
                 <h3>Processing modules</h3>
-                <span>Registry مرکزی موتور تشخیص</span>
               </div>
             </div>
             <div className="capability-list">
@@ -6471,7 +6570,6 @@ function SettingsPage() {
             <div className="panel-head">
               <div>
                 <h3>Model inventory</h3>
-                <span>فقط packageهای قابل استفادهٔ runtime</span>
               </div>
               <Download size={18} />
             </div>
@@ -6505,14 +6603,14 @@ function SettingLine({
   control,
 }: {
   label: string;
-  text: string;
+  text?: string;
   control: React.ReactNode;
 }) {
   return (
     <div className="setting-line">
       <div>
         <b>{label}</b>
-        <span>{text}</span>
+        {text && <span>{text}</span>}
       </div>
       {control}
     </div>

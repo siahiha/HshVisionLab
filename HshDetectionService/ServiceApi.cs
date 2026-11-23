@@ -188,7 +188,7 @@ public static class ServiceApi
         app.MapGet("/api/v1/invocations/logs", (int? limit, string? invocationId, string? status, EventStore events) => Results.Ok(events.ReadInvocationLogs(limit ?? 200, invocationId, status)));
         app.MapPost("/api/v1/invocations/{invocationId}/test", async (string invocationId, EventStore events, InvocationDeliveryService delivery, CancellationToken cancellationToken) =>
         {
-            DetectionEventEnvelope? latest = events.ReadLatest();
+            DetectionEventEnvelope? latest = events.ReadLatestScenario();
             if (latest is null) return Results.NotFound(new { code = "no_detection_events", message = "No detection event is available for testing." });
             InvocationTestResult? result = await delivery.TestLatestAsync(invocationId, latest, cancellationToken);
             return result is null ? Results.NotFound() : Results.Ok(new { latestEventId = latest.EventId, latestSequence = latest.Sequence, result });
@@ -356,121 +356,8 @@ public static class ServiceApi
             return Results.NoContent();
         });
 
-        app.MapGet("/api/v1/events", (long? afterSequence, int? limit, string? cameraId, string? scenario, DateTime? fromUtc, DateTime? toUtc, string? clientMode, bool? faceRequired, bool? plateRequired, bool? palmRequired, bool? includeFace, bool? includePlate, bool? includePalm, bool? includeUnknownFace, bool? includeUnknownPalm, int? windowMs, int? clientCooldownSeconds, string? clientCameraIds, string? clientRoiIds, string? clientProfiles, DetectionRuntimeHost host) =>
-        {
-            int requestedLimit = Math.Clamp(limit ?? 200, 1, 2000);
-            ClientSubscription? subscription = null;
-            if (!string.IsNullOrWhiteSpace(clientProfiles))
-            {
-                try
-                {
-                    List<ClientSubscriptionProfile>? profiles = JsonSerializer.Deserialize<List<ClientSubscriptionProfile>>(clientProfiles, ServiceJson.Options);
-                    if (profiles is { Count: > 0 }) subscription = new ClientSubscription { Profiles = profiles }.Normalize();
-                }
-                catch (JsonException) { /* fall back to the legacy single subscription shape */ }
-            }
-            if (subscription is null && !string.IsNullOrWhiteSpace(clientMode))
-            {
-                subscription = new ClientSubscription
-                {
-                    Mode = clientMode,
-                    FaceRequired = faceRequired ?? false,
-                    PlateRequired = plateRequired ?? false,
-                    PalmRequired = palmRequired ?? false,
-                    IncludeFace = includeFace ?? true,
-                    IncludePlate = includePlate ?? true,
-                    IncludePalm = includePalm ?? true,
-                    IncludeUnknownFace = includeUnknownFace ?? true,
-                    IncludeUnknownPalm = includeUnknownPalm ?? true,
-                    WindowMs = windowMs ?? 1500,
-                    CooldownSeconds = clientCooldownSeconds ?? 0,
-                    CameraIds = SplitList(clientCameraIds),
-                    RoiIds = SplitList(clientRoiIds)
-                };
-            }
-
-            bool subscriptionHasFilter = subscription is not null &&
-                (subscription.Profiles.Count > 0 ||
-                 !subscription.Mode.Equals("All", StringComparison.OrdinalIgnoreCase) ||
-                 subscription.FaceRequired ||
-                 subscription.PlateRequired ||
-                 subscription.PalmRequired ||
-                 !subscription.IncludeFace ||
-                 !subscription.IncludePlate ||
-                 !subscription.IncludePalm ||
-                 !subscription.IncludeUnknownFace ||
-                 !subscription.IncludeUnknownPalm ||
-                 subscription.WindowMs != 1500 ||
-                 subscription.CooldownSeconds != 0 ||
-                 subscription.CameraIds.Count > 0 ||
-                 subscription.RoiIds.Count > 0);
-            bool hasFilter = !string.IsNullOrWhiteSpace(cameraId) ||
-                !string.IsNullOrWhiteSpace(scenario) ||
-                fromUtc is not null ||
-                toUtc is not null ||
-                subscriptionHasFilter;
-            if (!hasFilter)
-                return Results.Ok((afterSequence is null
-                    ? host.Events.ReadLatest(requestedLimit)
-                    : host.Events.ReadAfter(afterSequence.Value, requestedLimit)).ToArray());
-
-            DateTime from = fromUtc?.ToUniversalTime() ?? DateTime.MinValue;
-            DateTime to = toUtc?.ToUniversalTime() ?? DateTime.MaxValue;
-            var matched = new List<DetectionEventEnvelope>(requestedLimit);
-            var clientHistory = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
-            const int pageSize = 2000;
-            if (afterSequence is null)
-            {
-                long? beforeSequence = null;
-                while (matched.Count < requestedLimit)
-                {
-                    IReadOnlyList<DetectionEventEnvelope> page = host.Events.ReadLatestBefore(beforeSequence, pageSize);
-                    if (page.Count == 0) break;
-                    beforeSequence = page[^1].Sequence;
-                    foreach (DetectionEventEnvelope item in page)
-                    {
-                        if (!string.IsNullOrWhiteSpace(cameraId) && !string.Equals(item.Source["cameraId"]?.GetValue<string>(), cameraId, StringComparison.OrdinalIgnoreCase)) continue;
-                        if (!string.IsNullOrWhiteSpace(scenario) && !string.Equals(item.Scenario, scenario, StringComparison.OrdinalIgnoreCase)) continue;
-                        if (item.OccurredAtUtc < from || item.OccurredAtUtc > to) continue;
-                        if (subscription is not null && (!DetectionHub.Matches(item, subscription) || !DetectionHub.PassesHistoryCooldown(clientHistory, item, subscription))) continue;
-                        matched.Add(item);
-                        if (matched.Count >= requestedLimit) break;
-                    }
-                    if (page.Count < pageSize) break;
-                }
-                return Results.Ok(matched.ToArray());
-            }
-
-            long cursor = afterSequence.Value;
-            while (matched.Count < requestedLimit)
-            {
-                IReadOnlyList<DetectionEventEnvelope> page = host.Events.ReadAfter(cursor, pageSize);
-                if (page.Count == 0) break;
-                cursor = page[^1].Sequence;
-                foreach (DetectionEventEnvelope item in page)
-                {
-                    if (!string.IsNullOrWhiteSpace(cameraId) && !string.Equals(item.Source["cameraId"]?.GetValue<string>(), cameraId, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (!string.IsNullOrWhiteSpace(scenario) && !string.Equals(item.Scenario, scenario, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (item.OccurredAtUtc < from || item.OccurredAtUtc > to) continue;
-                    if (subscription is not null && (!DetectionHub.Matches(item, subscription) || !DetectionHub.PassesHistoryCooldown(clientHistory, item, subscription))) continue;
-                    matched.Add(item);
-                    if (matched.Count >= requestedLimit) break;
-                }
-                if (page.Count < pageSize) break;
-            }
-            return Results.Ok(matched.ToArray());
-        });
-        app.MapDelete("/api/v1/events", (string? fromUtc, string? toUtc, EventStore events, ArtifactStore artifacts) =>
-        {
-            if (!TryParseUtc(fromUtc, out DateTime? from) || !TryParseUtc(toUtc, out DateTime? to))
-                return Results.BadRequest(new { error = "fromUtc and toUtc must be valid ISO-8601 timestamps." });
-            if (from is not null && to is not null && from > to)
-                return Results.BadRequest(new { error = "fromUtc must be earlier than or equal to toUtc." });
-
-            IReadOnlyList<string> deleted = events.Delete(from, to);
-            artifacts.DeleteEventArtifacts(deleted);
-            return Results.Ok(new { deletedCount = deleted.Count });
-        });
+        MapEventHistory(app);
+        MapEventDeletion(app);
         app.MapGet("/api/v1/events/{eventId}", (string eventId, DetectionRuntimeHost host) =>
         {
             DetectionEventEnvelope? item = host.Events.Get(eventId);
@@ -739,7 +626,7 @@ public static class ServiceApi
             // The endpoint is deliberately dry-run: it does not write history,
             // publish an event, or execute any trigger/invocation action.
             candidate.Id = triggerId;
-            DetectionEventEnvelope? latest = events.ReadLatest();
+            DetectionEventEnvelope? latest = events.ReadLatestScenario();
             if (latest is null)
                 return Results.NotFound(new { code = "no_detection_events", message = "No detection event is available for testing." });
 
@@ -754,6 +641,161 @@ public static class ServiceApi
         });
 
         app.MapHub<DetectionHub>("/hubs/detections");
+    }
+
+    public static void MapEventHistory(WebApplication app)
+    {
+        app.MapGet("/api/v1/events", (long? afterSequence, int? limit, string? cameraId, string? scenario, string? recordKind, string? scenarioId, string? triggerId, string? taskId, DateTime? fromUtc, DateTime? toUtc, string? clientMode, bool? faceRequired, bool? plateRequired, bool? palmRequired, bool? includeFace, bool? includePlate, bool? includePalm, bool? includeUnknownFace, bool? includeUnknownPalm, int? windowMs, int? clientCooldownSeconds, string? clientCameraIds, string? clientRoiIds, string? clientProfiles, EventStore events, ServiceSettingsStore settings) =>
+        {
+            var historyFilter = new EventHistoryFilter(scenarioId, triggerId, taskId);
+            int requestedLimit = Math.Clamp(limit ?? 200, 1, 2000);
+            ClientSubscription? subscription = null;
+            if (!string.IsNullOrWhiteSpace(clientProfiles))
+            {
+                try
+                {
+                    List<ClientSubscriptionProfile>? profiles = JsonSerializer.Deserialize<List<ClientSubscriptionProfile>>(clientProfiles, ServiceJson.Options);
+                    if (profiles is { Count: > 0 }) subscription = new ClientSubscription { Profiles = profiles }.Normalize();
+                }
+                catch (JsonException) { /* fall back to the legacy single subscription shape */ }
+            }
+            if (subscription is null && !string.IsNullOrWhiteSpace(clientMode))
+            {
+                subscription = new ClientSubscription
+                {
+                    Mode = clientMode,
+                    FaceRequired = faceRequired ?? false,
+                    PlateRequired = plateRequired ?? false,
+                    PalmRequired = palmRequired ?? false,
+                    IncludeFace = includeFace ?? true,
+                    IncludePlate = includePlate ?? true,
+                    IncludePalm = includePalm ?? true,
+                    IncludeUnknownFace = includeUnknownFace ?? true,
+                    IncludeUnknownPalm = includeUnknownPalm ?? true,
+                    WindowMs = windowMs ?? 1500,
+                    CooldownSeconds = clientCooldownSeconds ?? 0,
+                    CameraIds = SplitList(clientCameraIds),
+                    RoiIds = SplitList(clientRoiIds)
+                };
+            }
+
+            bool subscriptionHasFilter = subscription is not null &&
+                (subscription.Profiles.Count > 0 ||
+                 !subscription.Mode.Equals("All", StringComparison.OrdinalIgnoreCase) ||
+                 subscription.FaceRequired ||
+                 subscription.PlateRequired ||
+                 subscription.PalmRequired ||
+                 !subscription.IncludeFace ||
+                 !subscription.IncludePlate ||
+                 !subscription.IncludePalm ||
+                 !subscription.IncludeUnknownFace ||
+                 !subscription.IncludeUnknownPalm ||
+                 subscription.WindowMs != 1500 ||
+                 subscription.CooldownSeconds != 0 ||
+                 subscription.CameraIds.Count > 0 ||
+                 subscription.RoiIds.Count > 0);
+            bool hasFilter = !string.IsNullOrWhiteSpace(cameraId) ||
+                !string.IsNullOrWhiteSpace(scenario) ||
+                fromUtc is not null ||
+                toUtc is not null ||
+                subscriptionHasFilter;
+            if (!hasFilter)
+                return Results.Ok((afterSequence is null
+                    ? events.ReadLatest(requestedLimit, recordKind, historyFilter)
+                    : events.ReadAfter(afterSequence.Value, requestedLimit, recordKind: recordKind, filter: historyFilter)).ToArray());
+
+            DateTime from = fromUtc?.ToUniversalTime() ?? DateTime.MinValue;
+            DateTime to = toUtc?.ToUniversalTime() ?? DateTime.MaxValue;
+            var matched = new List<DetectionEventEnvelope>(requestedLimit);
+            var clientHistory = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+            const int pageSize = 2000;
+            if (afterSequence is null)
+            {
+                long? beforeSequence = null;
+                while (matched.Count < requestedLimit)
+                {
+                    IReadOnlyList<DetectionEventEnvelope> page = events.ReadLatestBefore(beforeSequence, pageSize, recordKind, historyFilter);
+                    if (page.Count == 0) break;
+                    beforeSequence = page[^1].Sequence;
+                    foreach (DetectionEventEnvelope item in page)
+                    {
+                        if (!string.IsNullOrWhiteSpace(cameraId) && !string.Equals(item.Source["cameraId"]?.GetValue<string>(), cameraId, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!string.IsNullOrWhiteSpace(scenario) && !string.Equals(item.Scenario, scenario, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (item.OccurredAtUtc < from || item.OccurredAtUtc > to) continue;
+                        if (subscription is not null && (!DetectionHub.Matches(item, subscription) || !DetectionHub.PassesHistoryCooldown(clientHistory, item, subscription))) continue;
+                        matched.Add(subscription is null ? item : ClientEventDelivery.Project(item, subscription, settings.Service.Triggers));
+                        if (matched.Count >= requestedLimit) break;
+                    }
+                    if (page.Count < pageSize) break;
+                }
+                return Results.Ok(matched.ToArray());
+            }
+
+            long cursor = afterSequence.Value;
+            while (matched.Count < requestedLimit)
+            {
+                IReadOnlyList<DetectionEventEnvelope> page = events.ReadAfter(cursor, pageSize, recordKind: recordKind, filter: historyFilter);
+                if (page.Count == 0) break;
+                cursor = page[^1].Sequence;
+                foreach (DetectionEventEnvelope item in page)
+                {
+                    if (!string.IsNullOrWhiteSpace(cameraId) && !string.Equals(item.Source["cameraId"]?.GetValue<string>(), cameraId, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!string.IsNullOrWhiteSpace(scenario) && !string.Equals(item.Scenario, scenario, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (item.OccurredAtUtc < from || item.OccurredAtUtc > to) continue;
+                    if (subscription is not null && (!DetectionHub.Matches(item, subscription) || !DetectionHub.PassesHistoryCooldown(clientHistory, item, subscription))) continue;
+                    matched.Add(subscription is null ? item : ClientEventDelivery.Project(item, subscription, settings.Service.Triggers));
+                    if (matched.Count >= requestedLimit) break;
+                }
+                if (page.Count < pageSize) break;
+            }
+            return Results.Ok(matched.ToArray());
+        });
+    }
+
+    public static void MapEventDeletion(WebApplication app)
+    {
+        app.MapPost("/api/v1/event-deletions", (EventDeletionRequest request, EventDeletionService deletions) =>
+        {
+            try
+            {
+                var status = deletions.Start(request);
+                return Results.Accepted($"/api/v1/event-deletions/{status.Id}", status);
+            }
+            catch (ArgumentException error) { return Results.BadRequest(new { error = error.Message }); }
+            catch (InvalidOperationException error) { return Results.Conflict(new { error = error.Message }); }
+        });
+        app.MapGet("/api/v1/event-deletions/{id}", (string id, EventDeletionService deletions) =>
+            deletions.Get(id) is { } status ? Results.Ok(status) : Results.NotFound());
+        app.MapPost("/api/v1/event-deletions/{id}/cancel", (string id, EventDeletionService deletions) =>
+            deletions.Cancel(id) is { } status ? Results.Ok(status) : Results.NotFound());
+
+        app.MapDelete("/api/v1/events", async (string? fromUtc, string? toUtc, string? recordKind, string? scenario, string? scenarioId, string? triggerId, string? taskId, EventDeletionService deletions, CancellationToken cancellationToken) =>
+        {
+            if (!TryParseUtc(fromUtc, out DateTime? from) || !TryParseUtc(toUtc, out DateTime? to))
+                return Results.BadRequest(new { error = "fromUtc and toUtc must be valid ISO-8601 timestamps." });
+            if (from is not null && to is not null && from > to)
+                return Results.BadRequest(new { error = "fromUtc must be earlier than or equal to toUtc." });
+            if (!string.IsNullOrWhiteSpace(recordKind) && !new[] { "Detection", "Scenario", "Legacy" }.Contains(recordKind, StringComparer.OrdinalIgnoreCase))
+                return Results.BadRequest(new { error = "recordKind must be Detection, Scenario or Legacy." });
+
+            try
+            {
+                var started = deletions.Start(new(from, to, recordKind, scenario, scenarioId, triggerId, taskId));
+                var result = await deletions.Wait(started.Id, cancellationToken);
+                return result.State == "Failed" ? Results.Problem(result.Error) : Results.Ok(new { deletedCount = result.DeletedCount });
+            }
+            catch (InvalidOperationException error) { return Results.Conflict(new { error = error.Message }); }
+        });
+        app.MapDelete("/api/v1/events/{eventId}", (string eventId, EventStore events, ArtifactStore artifacts) =>
+        {
+            // Resolve numeric history links in the same way as GET, then delete
+            // by the canonical ID. Only dependencies of this record cascade.
+            DetectionEventEnvelope? item = events.Get(eventId);
+            if (item is null) return Results.NotFound();
+            IReadOnlyList<string> deleted = events.DeleteEvent(item.EventId);
+            artifacts.DeleteEventArtifacts(deleted);
+            return Results.Ok(new { deletedCount = deleted.Count });
+        });
     }
 
     private static IEnumerable<string> EnumerateModelFiles(string capability, string projectDirectory, bool includeSharedModels = false)
@@ -819,8 +861,10 @@ public sealed class DetectionHub : Hub
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, ClientSubscription> Subscriptions = new(StringComparer.Ordinal);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Concurrent.ConcurrentDictionary<string, DateTime>> LastDelivered = new(StringComparer.Ordinal);
     private readonly EventStore _events;
+    private readonly ServiceSettingsStore _settings;
+    private static readonly ConcurrentDictionary<string, bool> HistoryConnections = new(StringComparer.Ordinal);
 
-    public DetectionHub(EventStore events) => _events = events;
+    public DetectionHub(EventStore events, ServiceSettingsStore settings) { _events = events; _settings = settings; }
 
     public override Task OnConnectedAsync()
     {
@@ -832,12 +876,20 @@ public sealed class DetectionHub : Hub
     public override Task OnDisconnectedAsync(Exception? exception)
     {
         Subscriptions.TryRemove(Context.ConnectionId, out _);
+        HistoryConnections.TryRemove(Context.ConnectionId, out _);
         LastDelivered.TryRemove(Context.ConnectionId, out _);
         return base.OnDisconnectedAsync(exception);
     }
 
-    public async Task Subscribe(long lastSequence = 0, ClientSubscription? subscription = null)
+    public Task Subscribe(long lastSequence = 0, ClientSubscription? subscription = null) =>
+        SubscribeCore(lastSequence, subscription, false);
+
+    // Management history is explicitly separate from client notifications.
+    public Task SubscribeHistory(long lastSequence = 0) => SubscribeCore(lastSequence, null, true);
+
+    private async Task SubscribeCore(long lastSequence, ClientSubscription? subscription, bool history)
     {
+        HistoryConnections[Context.ConnectionId] = history;
         Subscriptions[Context.ConnectionId] = (subscription ?? new ClientSubscription()).Normalize();
         await ReplayGate.WaitAsync(Context.ConnectionAborted);
         try
@@ -851,34 +903,42 @@ public sealed class DetectionHub : Hub
             }
 
             long watermark = _events.CurrentSequence();
+            IReadOnlyList<TriggerDefinition> triggers = _settings.Service.Triggers;
             await Clients.Caller.SendAsync("replayStarted", new { requestedAfter = lastSequence, watermark }, Context.ConnectionAborted);
             long cursor = lastSequence;
             while (cursor < watermark)
             {
-                IReadOnlyList<DetectionEventEnvelope> batch = _events.ReadAfter(cursor, 500, watermark);
+                IReadOnlyList<DetectionEventEnvelope> batch = _events.ReadAfter(cursor, 500, watermark, scenariosOnly: !history);
                 if (batch.Count == 0) break;
                 foreach (DetectionEventEnvelope item in batch)
                 {
-                    if (Matches(item, Subscriptions[Context.ConnectionId]) &&
+                    if (history)
+                        await Clients.Caller.SendAsync("history", item, Context.ConnectionAborted);
+                    else if (Matches(item, Subscriptions[Context.ConnectionId]) &&
                         PassesCooldown(Context.ConnectionId, item, Subscriptions[Context.ConnectionId]))
-                        await Clients.Caller.SendAsync("detection", item, Context.ConnectionAborted);
+                        await Clients.Caller.SendAsync("detection", ClientEventDelivery.Project(item, Subscriptions[Context.ConnectionId], triggers), Context.ConnectionAborted);
                     cursor = item.Sequence;
                 }
             }
-            await Clients.Caller.SendAsync("replayCompleted", new { lastSequence = cursor, watermark }, Context.ConnectionAborted);
+            await Clients.Caller.SendAsync("replayCompleted", new { lastSequence = watermark, watermark }, Context.ConnectionAborted);
         }
         finally { ReplayGate.Release(); }
     }
 
-    public static async Task PublishAsync(IHubContext<DetectionHub> hub, DetectionEventEnvelope item, CancellationToken cancellationToken)
+    public static async Task PublishAsync(IHubContext<DetectionHub> hub, DetectionEventEnvelope item, CancellationToken cancellationToken, IReadOnlyList<TriggerDefinition>? triggers = null)
     {
         await ReplayGate.WaitAsync(cancellationToken);
         try
         {
             foreach ((string connectionId, ClientSubscription subscription) in Subscriptions.ToArray())
             {
+                if (HistoryConnections.TryGetValue(connectionId, out bool history) && history)
+                {
+                    await hub.Clients.Client(connectionId).SendAsync("history", item, cancellationToken);
+                    continue;
+                }
                 if (!Matches(item, subscription) || !PassesCooldown(connectionId, item, subscription)) continue;
-                await hub.Clients.Client(connectionId).SendAsync("detection", item, cancellationToken);
+                await hub.Clients.Client(connectionId).SendAsync("detection", ClientEventDelivery.Project(item, subscription, triggers ?? []), cancellationToken);
             }
         }
         finally { ReplayGate.Release(); }
@@ -887,12 +947,14 @@ public sealed class DetectionHub : Hub
     internal static bool Matches(DetectionEventEnvelope item, ClientSubscription subscription)
     {
         subscription.Normalize();
+        if (!ClientEventDelivery.IsNotification(item)) return false;
+        if (subscription.TriggerIds.Count > 0 && !subscription.TriggerIds.Any(id => ClientEventDelivery.MatchesTrigger(item, id))) return false;
         if (subscription.Profiles.Count > 0)
             return subscription.Profiles.Any(profile => MatchesSingle(item, profile));
         return MatchesSingle(item, subscription);
     }
 
-    private static bool MatchesSingle(DetectionEventEnvelope item, ClientSubscriptionFilter profile)
+    internal static bool MatchesSingle(DetectionEventEnvelope item, ClientSubscriptionFilter profile)
     {
         profile.NormalizeFields();
         string? cameraId = item.Source["cameraId"]?.GetValue<string>();
@@ -900,7 +962,8 @@ public sealed class DetectionHub : Hub
         if (profile.CameraIds.Count > 0 &&
             !profile.CameraIds.Contains(cameraId ?? string.Empty, StringComparer.OrdinalIgnoreCase)) return false;
         if (profile.RoiIds.Count > 0 &&
-            !profile.RoiIds.Contains(roiId ?? string.Empty, StringComparer.OrdinalIgnoreCase)) return false;
+            !profile.RoiIds.Contains(roiId ?? string.Empty, StringComparer.OrdinalIgnoreCase) &&
+            !(item.Source["roiIds"] is JsonArray roiIds && roiIds.Any(id => profile.RoiIds.Contains(id?.ToString() ?? "", StringComparer.OrdinalIgnoreCase)))) return false;
         int associationAgeMs = item.Source["associationAgeMs"]?.GetValue<int>() ?? 0;
         if (profile.WindowMs > 0 && associationAgeMs > profile.WindowMs) return false;
 
@@ -911,17 +974,13 @@ public sealed class DetectionHub : Hub
             face?["recognitionStatus"]?.GetValue<string>(), "Matched", StringComparison.OrdinalIgnoreCase);
         bool knownPalm = hasPalm && string.Equals(
             palm?["recognitionStatus"]?.GetValue<string>(), "Matched", StringComparison.OrdinalIgnoreCase);
-        if (!profile.IncludePlate && hasPlate && !hasFace && !hasPalm) return false;
-        if (!profile.IncludeFace && hasFace && !hasPlate && !hasPalm) return false;
-        if (!profile.IncludePalm && hasPalm && !hasPlate && !hasFace) return false;
-        if (profile.FaceRequired && !hasFace) return false;
+        if (profile.FaceRequired && (!hasFace || !profile.IncludeUnknownFace && !knownFace)) return false;
         if (profile.PlateRequired && !hasPlate) return false;
-        if (profile.PalmRequired && !hasPalm) return false;
+        if (profile.PalmRequired && (!hasPalm || !profile.IncludeUnknownPalm && !knownPalm)) return false;
 
         if (profile.Mode.Equals("Plate", StringComparison.OrdinalIgnoreCase))
         {
             if (!hasPlate) return false;
-            if (!profile.IncludeUnknownFace && hasFace && !knownFace) return false;
             return true;
         }
 
@@ -942,8 +1001,8 @@ public sealed class DetectionHub : Hub
             return true;
         }
 
-        if (!profile.IncludeUnknownFace && hasFace && !knownFace && !hasPlate && !hasPalm) return false;
-        if (!profile.IncludeUnknownPalm && hasPalm && !knownPalm && !hasPlate && !hasFace) return false;
+
+
         return hasPlate || hasFace || hasPalm;
     }
 
@@ -1008,6 +1067,8 @@ public sealed class DetectionHub : Hub
             ? faceComponent?["recognition"]?["personId"]?.GetValue<string>() ?? faceComponent?["label"]?.GetValue<string>() ?? string.Empty
             : string.Empty;
         string camera = item.Source["cameraId"]?.GetValue<string>() ?? string.Empty;
-        return $"{camera}:{plate}:{face}:{item.EventType}";
+        string palm = item.Components.TryGetValue("palm", out JsonObject? palmComponent)
+            ? palmComponent?["recognition"]?["personId"]?.ToString() ?? palmComponent?["label"]?.ToString() ?? "" : "";
+        return $"{item.ScenarioId}:{camera}:{plate}:{face}:{palm}:{item.EventType}";
     }
 }

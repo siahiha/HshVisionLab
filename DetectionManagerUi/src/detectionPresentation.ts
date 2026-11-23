@@ -1,4 +1,4 @@
-import type { Artifact, DetectionEvent } from "./types";
+import type { Artifact, ClientSubscriptionProfile, DetectionEvent } from "./types";
 
 export type DetectionKind = "plate" | "face" | "palm";
 export interface DetectionMetric { label: string; value: string }
@@ -109,4 +109,42 @@ export function detectionPreviews(event: DetectionEvent): DetectionPreview[] {
   if (event.components.palm) add(["palmcrop"], "کف دست", "palm");
   if (!result.length) add(["detectioncrop", "roiannotated", "fullframeraw", "associatedframeraw"], "تصویر تشخیص");
   return result;
+}
+
+export interface ScenarioCardComponent {
+  summary: DetectionSummary;
+  preview?: DetectionPreview;
+  required: boolean;
+}
+export interface ScenarioCardPresentation {
+  primary: ScenarioCardComponent;
+  secondary: ScenarioCardComponent[];
+  details: DetectionSummary[];
+}
+
+export function scenarioCardPresentation(event: DetectionEvent, profile?: ClientSubscriptionProfile): ScenarioCardPresentation | undefined {
+  const summaries = detectionSummaries(event);
+  if (!summaries.length) return undefined;
+  const previews = detectionPreviews(event);
+  const modeKind = profile?.mode === "Plate" ? "plate" : profile?.mode === "KnownFace" ? "face"
+    : profile?.mode === "Palm" || profile?.mode === "KnownPalm" ? "palm" : undefined;
+  // Snapshot metadata describes the scenario when it completed. Current profile
+  // settings are only a fallback for records created before primaryKind existed.
+  const required = new Set(Array.isArray(event.source.requiredKinds)
+    ? event.source.requiredKinds.filter((kind): kind is string => typeof kind === "string").map(kind => kind.toLowerCase())
+    : profile ? [profile.plateRequired ? "plate" : "", profile.faceRequired ? "face" : "", profile.palmRequired ? "palm" : "", modeKind ?? ""]
+    : summaries.map(summary => summary.kind));
+  const axis = text(event.source.primaryKind).toLowerCase() || modeKind;
+  const primary = summaries.find(summary => summary.kind === axis)
+    ?? summaries.find(summary => required.has(summary.kind)) ?? summaries[0];
+  const component = (summary: DetectionSummary): ScenarioCardComponent => ({
+    summary, required: required.has(summary.kind),
+    preview: previews.find(preview => preview.kind === summary.kind)
+      ?? (summaries.length === 1 ? previews.find(preview => !preview.kind) : undefined),
+  });
+  return {
+    primary: component(primary),
+    secondary: summaries.filter(summary => summary.kind !== primary.kind).map(component),
+    details: [primary, ...summaries.filter(summary => summary.kind !== primary.kind && required.has(summary.kind))],
+  };
 }

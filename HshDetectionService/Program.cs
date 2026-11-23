@@ -28,6 +28,8 @@ builder.Services.AddSingleton(paths);
 builder.Services.AddSingleton(settingsStore);
 builder.Services.AddSingleton<EventStore>();
 builder.Services.AddSingleton<ArtifactStore>();
+builder.Services.AddSingleton<EventDeletionService>();
+builder.Services.AddHostedService(services => services.GetRequiredService<EventDeletionService>());
 builder.Services.AddHttpClient(nameof(InvocationDeliveryService));
 builder.Services.AddSingleton<InvocationDeliveryService>();
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<InvocationDeliveryService>());

@@ -1,9 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { HubConnectionBuilder, LogLevel } from '@microsoft/signalr'
-import { useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, serviceUrl } from './api'
-import type { EventDeletionRange } from './api'
+import type { EventDeletionRequest, EventDeletionStatus } from './api'
+import { HistoryDeletionSession } from './historyDeletion'
 import type { CameraSettings, DetectionEvent, InvocationDefinition, TriggerDefinition } from './types'
+import { mergeDetectionEvents, reconcileDetectionEvents, updateDetectionPanelFeeds, refreshHistoryAfterDeletion } from './detectionFeed'
 export const keys = { status: ['status'], cameras: ['cameras'], settings: ['settings'], capabilities: ['capabilities'], models: ['models'], people: ['people'], triggers: ['triggers'], invocations: ['invocations'], invocationLogs: ['invocation-logs'], events: ['events'] }
 export function useServiceStatus() { return useQuery({ queryKey: keys.status, queryFn: api.status, refetchInterval: 5000 }) }
 export function useCameras() { return useQuery({ queryKey: keys.cameras, queryFn: api.cameras, refetchInterval: 5000 }) }
@@ -27,14 +29,10 @@ export function useEvents(query = '', limit = 200) {
     // The public dashboard/history views always consume the canonical event
     // stream. Client trigger subscriptions must not hide other cameras from
     // these views.
+    const atRequestStart = client.getQueryData<DetectionEvent[]>(queryKey) ?? []
     const batch = await api.events(query, undefined, limit)
-    // REST polling may return an older page while SignalR has already added
-    // a newer event to the same cache. Merge both sets so a live card is not
-    // removed by the next five-second polling refresh.
-    const merged = new Map<string, DetectionEvent>()
-    for (const item of client.getQueryData<DetectionEvent[]>(queryKey) ?? []) merged.set(item.eventId, item)
-    for (const item of batch) merged.set(item.eventId, item)
-    return [...merged.values()].sort((a, b) => b.sequence - a.sequence).slice(0, limit)
+    return reconcileDetectionEvents(atRequestStart, client.getQueryData<DetectionEvent[]>(queryKey) ?? [], batch, limit,
+      new URLSearchParams(query).get('recordKind') ?? undefined)
   }, refetchInterval: 5000 })
 }
 export function useEvent(id?: string) {
@@ -45,7 +43,20 @@ export function useEvent(id?: string) {
     staleTime: 30_000,
   })
 }
-export function useDeleteEvents() { const client = useQueryClient(); return useMutation({ mutationFn: (range: EventDeletionRange) => api.deleteEvents(range), onSuccess: () => { void client.invalidateQueries({ queryKey: keys.events }); void client.removeQueries({ queryKey: ['event'] }) } }) }
+export function useDeleteEvents() {
+  const client = useQueryClient()
+  const session = useRef<HistoryDeletionSession>()
+  const [progress, setProgress] = useState<EventDeletionStatus>()
+  const [connectionLost, setConnectionLost] = useState(false)
+  const mutation = useMutation({
+    mutationFn: (selection: EventDeletionRequest) => {
+      session.current = new HistoryDeletionSession(api, (status, lost) => { setProgress(status); setConnectionLost(lost) })
+      return session.current.run(selection)
+    },
+    onSuccess: () => refreshHistoryAfterDeletion(client),
+  })
+  return { ...mutation, progress, connectionLost, cancel: () => session.current?.cancel(), closeProgress: () => setProgress(undefined) }
+}
 export function useTriggers() { return useQuery({ queryKey: keys.triggers, queryFn: api.triggers }) }
 export function useCameraMutation() { const client = useQueryClient(); return useMutation({ mutationFn: (camera: CameraSettings) => api.saveCamera(camera), onSuccess: (_, camera) => { void client.invalidateQueries({ queryKey: keys.cameras }); void client.invalidateQueries({ queryKey: ['camera', camera.id] }); void client.invalidateQueries({ queryKey: keys.settings }) } }) }
 export function useCameraAction() { const client = useQueryClient(); return useMutation({ mutationFn: ({ id, action }: { id: string; action: 'start' | 'stop' | 'restart' }) => api.cameraAction(id, action), onSuccess: () => { void client.invalidateQueries({ queryKey: keys.cameras }); void client.invalidateQueries({ queryKey: keys.status }) } }) }
@@ -64,12 +75,8 @@ export function useDetectionStream() {
       if (stopped || pending.length === 0) return
       const batch = pending
       pending = []
-       client.setQueryData<DetectionEvent[]>([...keys.events, '', 200], old => {
-        const merged = new Map<string, DetectionEvent>()
-        for (const item of old ?? []) merged.set(item.eventId, item)
-        for (const item of batch) merged.set(item.eventId, item)
-        return [...merged.values()].sort((a, b) => b.sequence - a.sequence).slice(0, 200)
-      })
+      client.setQueriesData<DetectionEvent[]>({ queryKey: [...keys.events, '', 200], exact: true }, old => mergeDetectionEvents(old ?? [], batch, 200))
+      updateDetectionPanelFeeds(client, batch)
     }
     const apply = (item: DetectionEvent) => {
       last = Math.max(last, item.sequence)
@@ -77,7 +84,7 @@ export function useDetectionStream() {
       pending.push(item)
       if (flushTimer === undefined) flushTimer = window.setTimeout(flush, 50)
     }
-    const subscribe = () => connection.invoke('Subscribe', last, { profiles: [] }).catch(() => undefined)
+    const subscribe = () => connection.invoke('SubscribeHistory', last).catch(() => undefined)
     const resync = async () => {
       try {
         const status = await api.status()
@@ -89,7 +96,7 @@ export function useDetectionStream() {
       }
       if (!stopped) await subscribe()
     }
-    connection.on('detection', apply)
+    connection.on('history', apply)
     connection.on('cursorExpired', () => { void client.invalidateQueries({ queryKey: keys.events }); void resync() })
     connection.on('replayStarted', () => undefined)
     connection.on('replayCompleted', (message: { lastSequence?: number }) => { if (message?.lastSequence) { last = Math.max(last, message.lastSequence); sessionStorage.setItem(key, String(last)) } })
@@ -112,7 +119,7 @@ export function useDetectionStream() {
     }
     connection.onreconnected(() => { void subscribe() })
     void connect()
-    return () => { stopped = true; if (flushTimer !== undefined) window.clearTimeout(flushTimer); pending = []; connection.off('detection', apply); void connection.stop() }
+    return () => { stopped = true; if (flushTimer !== undefined) window.clearTimeout(flushTimer); pending = []; connection.off('history', apply); void connection.stop() }
   })
 }
 function useEffectOnce(effect: () => void | (() => void)) { useEffect(effect, []) }

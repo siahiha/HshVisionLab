@@ -14,9 +14,8 @@ public sealed class ServiceSettingsDocument
     public ServiceAssociationSettings Association { get; set; } = new();
     public ServiceRetentionSettings Retention { get; set; } = new();
     /// <summary>
-    /// Application-owned history policy. It controls which processed detections
-    /// become canonical history events; it is not a public query filter and it
-    /// is independent from outbound trigger delivery.
+    /// Scenario definitions. All accepted detections are persisted independently;
+    /// these profiles only decide when a referenced scenario event is complete.
     /// </summary>
     public ClientSubscription HistorySubscription { get; set; } = new();
     public List<TriggerDefinition> Triggers { get; set; } = [];
@@ -39,7 +38,7 @@ public sealed class ServiceRuntimeSettings
 {
     public bool AutoStartCameras { get; set; } = true;
     public int PreviewFps { get; set; } = 15;
-    public int MaxEventQueueLength { get; set; } = 10000;
+    public int MaxEventQueueLength { get; set; } = 8;
 }
 
 public sealed class ServiceAssociationSettings
@@ -159,6 +158,11 @@ public sealed class TriggerDefinition
     public List<string> CameraIds { get; set; } = [];
     public List<string> TaskIds { get; set; } = [];
     public List<string> Kinds { get; set; } = [];
+    public List<string> ScenarioIds { get; set; } = [];
+    public bool IncludeFace { get; set; } = true;
+    public bool IncludePlate { get; set; } = true;
+    public bool IncludePalm { get; set; } = true;
+    public bool IncludeArtifacts { get; set; } = true;
     public string? LabelEquals { get; set; }
     public string? IdentityId { get; set; }
     public string? PlateTextEquals { get; set; }
@@ -216,6 +220,7 @@ public class ClientSubscriptionFilter
 /// </summary>
 public sealed class ClientSubscription : ClientSubscriptionFilter
 {
+    public List<string> TriggerIds { get; set; } = [];
     /// <summary>
     /// Optional per-camera policies. When present, an event is delivered when
     /// it matches at least one profile. The legacy fields above remain for
@@ -226,6 +231,7 @@ public sealed class ClientSubscription : ClientSubscriptionFilter
     public ClientSubscription Normalize()
     {
         NormalizeFields();
+        TriggerIds ??= [];
         Profiles ??= [];
         foreach (ClientSubscriptionProfile profile in Profiles) profile.Normalize();
         return this;
@@ -247,6 +253,11 @@ public sealed class ClientSubscriptionProfile : ClientSubscriptionFilter
 
 public sealed class DetectionEventEnvelope
 {
+    // Legacy records remain readable, but are never treated as new completions.
+    public string RecordKind { get; set; } = "Legacy";
+    public string? ScenarioId { get; set; }
+    public string? ScenarioName { get; set; }
+    public Dictionary<string, long> DetectionIds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public string EventId { get; set; } = Guid.NewGuid().ToString("N");
     public long Sequence { get; set; }
     public int PayloadVersion { get; set; } = 1;
@@ -262,6 +273,7 @@ public sealed class DetectionEventEnvelope
 
 public sealed class EventArtifactDescriptor
 {
+    public long? DetectionId { get; set; }
     public string ArtifactId { get; set; } = Guid.NewGuid().ToString("N");
     public string Type { get; set; } = string.Empty;
     public string ContentType { get; set; } = "image/jpeg";

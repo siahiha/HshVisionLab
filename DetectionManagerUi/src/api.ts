@@ -1,10 +1,25 @@
 import type { CameraSettings, CameraStatus, Capability, ClientSubscription, DetectionEvent, FaceDatabaseHealth, FaceIdentity, FaceSample, FaceSimilarityPair, InvocationDefinition, InvocationLog, LiveOverlaySnapshot, ModelInfo, PalmIdentity, PalmPersonSummary, PalmSample, PalmSimilarityPair, PersonPlate, ServiceStatus, SettingsResponse, TriggerDefinition, TriggerTestEvaluationResult, WebRtcAnswer, WebRtcOffer, WebRtcPreviewDemand } from './types'
-export type EventDeletionRange = { fromUtc?: string; toUtc?: string }
+export type EventHistoryFilters = { fromUtc?: string; toUtc?: string; recordKind?: string; scenario?: string; scenarioId?: string; triggerId?: string; taskId?: string }
+export type EventDeletionRequest = EventHistoryFilters & { eventId?: string }
+export type EventDeletionStatus = {
+  id: string; state: 'Preparing' | 'Running' | 'Cancelling' | 'Cancelled' | 'Completed' | 'Failed';
+  totalCount: number | null; processedCount: number; deletedCount: number; error?: string; httpStatus?: number; isFinished: boolean;
+}
+export function eventHistoryQuery(filters: EventHistoryFilters) {
+  const params = new URLSearchParams()
+  for (const key of ['fromUtc', 'toUtc', 'recordKind', 'scenario', 'scenarioId', 'triggerId', 'taskId'] as const) {
+    if (filters[key]) params.set(key, filters[key])
+  }
+  return params.toString()
+}
 export class ApiError extends Error { constructor(public readonly status: number, message: string) { super(message); this.name = 'ApiError' } }
 const apiKey = import.meta.env.VITE_HSH_API_KEY as string | undefined
 export const serviceUrl = (path: string) => `${(import.meta.env.VITE_HSH_API_BASE_URL as string | undefined)?.replace(/\/+$/, '') ?? ''}${path}`
 async function request<T>(path: string, init?: RequestInit): Promise<T> { const headers = new Headers(init?.headers); if (init?.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json'); if (apiKey) headers.set('X-Hsh-Api-Key', apiKey); const response = await fetch(serviceUrl(path), { ...init, headers }); if (!response.ok) { let message = `${response.status} ${response.statusText}`; try { const payload = await response.json() as { message?: string; error?: string }; message = payload.message ?? payload.error ?? message } catch { /* status is enough */ } throw new ApiError(response.status, message) } if (response.status === 204) return undefined as T; const body = await response.text(); return body.trim() ? JSON.parse(body) as T : undefined as T }
 export const api = {
+  startEventDeletion: (selection: EventDeletionRequest, operationId: string) => request<EventDeletionStatus>('/api/v1/event-deletions', { method: 'POST', body: JSON.stringify({ ...selection, operationId }), signal: AbortSignal.timeout(10_000) }),
+  eventDeletion: (id: string) => request<EventDeletionStatus>(`/api/v1/event-deletions/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(10_000) }),
+  cancelEventDeletion: (id: string) => request<EventDeletionStatus>(`/api/v1/event-deletions/${encodeURIComponent(id)}/cancel`, { method: 'POST', signal: AbortSignal.timeout(10_000) }),
   deletePeople: (personIds: string[]) => request<{ deletedCount: number }>('/api/v1/face/people/bulk-delete', { method: 'POST', body: JSON.stringify({ personIds }) }),
   palmPeopleSummary: () => request<PalmPersonSummary[]>('/api/v1/palm/people/summary'), palmPeople: () => request<PalmIdentity[]>('/api/v1/palm/people'),
   status: () => request<ServiceStatus>('/api/v1/service/status'), capabilities: () => request<Capability[]>('/api/v1/service/capabilities'), models: () => request<ModelInfo[]>('/api/v1/service/models'), settings: () => request<SettingsResponse>('/api/v1/settings'), saveSettings: (body: { revision: number; detection?: SettingsResponse['detection']; service?: SettingsResponse['service'] }) => request<{ revision: number }>('/api/v1/settings', { method: 'PUT', body: JSON.stringify(body) }), reload: () => request<void>('/api/v1/service/reload', { method: 'POST' }),
@@ -15,7 +30,13 @@ export const api = {
   events: (query = '', subscription?: ClientSubscription, limit = 200) => {
     const filter = subscription?.profiles?.length ? `&clientProfiles=${encodeURIComponent(JSON.stringify(subscription.profiles))}` : ''
     return request<DetectionEvent[]>(`/api/v1/events?limit=${Math.max(1, Math.min(2000, limit))}${query}${filter}`)
-  }, event: (id: string) => request<DetectionEvent>(`/api/v1/events/${id}`), deleteEvents: (range: EventDeletionRange = {}) => { const params = new URLSearchParams(); if (range.fromUtc) params.set('fromUtc', range.fromUtc); if (range.toUtc) params.set('toUtc', range.toUtc); const query = params.toString(); return request<{ deletedCount: number }>(`/api/v1/events${query ? `?${query}` : ''}`, { method: 'DELETE' }) }, triggers: () => request<{ revision: number; items: TriggerDefinition[] }>('/api/v1/triggers'), createTrigger: (trigger: TriggerDefinition) => request<TriggerDefinition>('/api/v1/triggers', { method: 'POST', body: JSON.stringify(trigger) }), updateTrigger: (trigger: TriggerDefinition) => request<TriggerDefinition>(`/api/v1/triggers/${trigger.id}`, { method: 'PATCH', body: JSON.stringify(trigger) }), deleteTrigger: (id: string) => request<void>(`/api/v1/triggers/${encodeURIComponent(id)}`, { method: 'DELETE' }), testTrigger: (id: string, trigger: TriggerDefinition) => request<{ triggerId: string; triggerName: string; dryRun: boolean; result: TriggerTestEvaluationResult }>(`/api/v1/triggers/${encodeURIComponent(id)}/test`, { method: 'POST', body: JSON.stringify(trigger) }),
+  }, event: (id: string) => request<DetectionEvent>(`/api/v1/events/${id}`),
+  deleteEvents: (selection: EventDeletionRequest) => {
+    if (selection.eventId) return request<{ deletedCount: number }>(`/api/v1/events/${encodeURIComponent(selection.eventId)}`, { method: 'DELETE' })
+    const query = eventHistoryQuery(selection)
+    return request<{ deletedCount: number }>(`/api/v1/events${query ? `?${query}` : ''}`, { method: 'DELETE' })
+  },
+  triggers: () => request<{ revision: number; items: TriggerDefinition[] }>('/api/v1/triggers'), createTrigger: (trigger: TriggerDefinition) => request<TriggerDefinition>('/api/v1/triggers', { method: 'POST', body: JSON.stringify(trigger) }), updateTrigger: (trigger: TriggerDefinition) => request<TriggerDefinition>(`/api/v1/triggers/${trigger.id}`, { method: 'PATCH', body: JSON.stringify(trigger) }), deleteTrigger: (id: string) => request<void>(`/api/v1/triggers/${encodeURIComponent(id)}`, { method: 'DELETE' }), testTrigger: (id: string, trigger: TriggerDefinition) => request<{ triggerId: string; triggerName: string; dryRun: boolean; result: TriggerTestEvaluationResult }>(`/api/v1/triggers/${encodeURIComponent(id)}/test`, { method: 'POST', body: JSON.stringify(trigger) }),
   webRtcOffer: (cameraId: string, body: WebRtcOffer, signal?: AbortSignal) => request<WebRtcAnswer>(`/api/v1/streams/${encodeURIComponent(cameraId)}/webrtc/offer`, { method: 'POST', body: JSON.stringify(body), signal }),
   updateWebRtc: (sessionId: string, body: WebRtcPreviewDemand, signal?: AbortSignal) => request<void>(`/api/v1/streams/webrtc/${encodeURIComponent(sessionId)}`, { method: 'PATCH', body: JSON.stringify(body), signal }),
   closeWebRtc: (sessionId: string) => request<void>(`/api/v1/streams/webrtc/${encodeURIComponent(sessionId)}`, { method: 'DELETE', keepalive: true }),

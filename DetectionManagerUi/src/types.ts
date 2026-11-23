@@ -155,6 +155,11 @@ export interface TriggerDefinition {
   cameraIds: string[];
   taskIds: string[];
   kinds: string[];
+  scenarioIds?: string[];
+  includeFace?: boolean;
+  includePlate?: boolean;
+  includePalm?: boolean;
+  includeArtifacts?: boolean;
   labelEquals?: string;
   identityId?: string;
   plateTextEquals?: string;
@@ -266,6 +271,10 @@ export interface Artifact {
   downloadUrl: string;
 }
 export interface DetectionEvent {
+  recordKind?: 'Detection' | 'Scenario' | 'Legacy';
+  scenarioId?: string;
+  scenarioName?: string;
+  detectionIds?: Record<string, number>;
   eventId: Id;
   sequence: number;
   payloadVersion: number;
