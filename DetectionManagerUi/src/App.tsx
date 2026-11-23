@@ -44,6 +44,7 @@ import {
   Radio,
   RefreshCw,
   Save,
+  ScanLine,
   Search,
   Server,
   Settings,
@@ -4886,6 +4887,8 @@ function PalmSimilarityDialog({ onClose }: { onClose: () => void }) {
 
 function Events() {
   const { language } = useLanguage();
+  const historyDate = useMemo(() => new Intl.DateTimeFormat(language === "fa" ? "fa-IR" : "en-GB", { dateStyle: "short" }), [language]);
+  const historyTime = useMemo(() => new Intl.DateTimeFormat(language === "fa" ? "fa-IR" : "en-GB", { timeStyle: "medium" }), [language]);
   type DeleteMode = "all" | "today" | "7days" | "30days" | "custom";
   type DeleteSelection = { range: { fromUtc?: string; toUtc?: string }; label: string };
   const [filter, setFilter] = useState("");
@@ -5064,6 +5067,7 @@ function Events() {
             setPage(0);
           }}
           placeholder="پلاک، نام، دوربین..."
+          aria-label="جستجوی تاریخچه"
         />
       </div>
       <select
@@ -5114,7 +5118,7 @@ function Events() {
             setDeleteNotice("");
             setPage(0);
           }}
-          aria-label="بازه حذف تاریخچه"
+          aria-label="بازهٔ تاریخچه"
         >
           <option value="all">همهٔ تاریخچه</option>
           <option value="today">امروز</option>
@@ -5146,13 +5150,13 @@ function Events() {
         {recordKinds.map(({ value, label, icon: Icon }) => (
           <button type="button" key={value} aria-pressed={recordKind === value} disabled={deleteEvents.isPending} onClick={() => {
             setRecordKind(value); setScenario(""); setScenarioId(""); setTriggerId(""); setTaskId(""); resetHistorySelection();
-          }}><Icon size={18} />{label}</button>
+          }}><Icon size={15} />{label}</button>
         ))}
       </div>
       <div className="events-layout">
         {selected && (
           <section className="event-side event-preview-top">
-            <EventPreview id={selected} onDeleted={(count) => {
+            <EventPreview id={selected} onClose={() => setSelected(undefined)} onDeleted={(count) => {
               setSelected(undefined);
               setDeleteNotice(language === "fa" ? `${count.toLocaleString("fa-IR")} رکورد، با احتساب وابستگی‌ها، حذف شد.` : `${count} records deleted, including dependent records.`);
             }} />
@@ -5160,22 +5164,21 @@ function Events() {
         )}
         <section className="panel events-panel">
           <div className="panel-head compact">
-            <div>
+            <div className="history-grid-heading">
               <h3>{scopeLabel}</h3>
-              <span>{previewList.length} رکورد در نمایش فعلی · حداکثر ۵۰۰ رکورد اخیر</span>
-            </div>
-            <div className="events-panel-head-actions">
-              {eventsActions}
+              <span className="history-record-count" translate="no">{language === "fa" ? `${previewList.length.toLocaleString("fa-IR")} رکورد` : `${previewList.length} records`}</span>
               <Button
                 variant="soft"
                 icon={RefreshCw}
+                disabled={events.isFetching}
                 onClick={() => void events.refetch()}
               >
                 تازه‌سازی
               </Button>
             </div>
+            <div className="events-panel-head-actions">{eventsActions}</div>
           </div>
-          <div className="event-table">
+          <div className="event-table" aria-busy={events.isFetching}>
             <div className="table-row table-head">
               <span>رخداد</span>
               <span>دوربین / ROI</span>
@@ -5183,37 +5186,47 @@ function Events() {
               <span>زمان</span>
               <span />
             </div>
-            {pagedPreviewList.map((event) => (
+            {pagedPreviewList.map((event) => {
+              const summaries = detectionSummaries(event).map(item => ({ ...item,
+                value: item.value === item.label || item.value === `${item.label} ناشناس` ? translateText(item.value, language) : item.value,
+              }));
+              const combined = summaries.length > 1;
+              const kind = event.recordKind === "Scenario" ? "scenario" : event.recordKind === "Detection" ? "processing" : "legacy";
+              const KindIcon = combined ? Zap : summaries[0]?.kind === "face" ? UserRound : summaries[0]?.kind === "palm" ? Hand : summaries[0]?.kind === "plate" ? ScanLine : Archive;
+              const title = combined ? event.scenarioName || translateText(eventTitle(event), language) : summaries[0]?.value || translateText(eventTitle(event), language);
+              const context = s(event.source.taskName, event.scenarioName || translateText(summaries[0]?.label || event.scenario, language));
+              const occurred = new Date(event.occurredAtUtc);
+              const validDate = !Number.isNaN(occurred.getTime());
+              return (
               <button
-                className={`table-row ${selected === event.eventId ? "selected" : ""}`}
+                type="button"
+                className={`table-row history-event-row record-${kind} ${selected === event.eventId ? "selected" : ""}`}
                 key={event.eventId}
+                aria-pressed={selected === event.eventId}
                 onClick={() => selectEvent(event)}
               >
                 <span className="event-cell">
-                  <i
-                    className={`event-kind-dot ${event.scenario.toLowerCase().includes("face") ? "face" : event.scenario.toLowerCase().includes("palm") ? "palm" : "plate"}`}
-                  />
-                  <div>
-                    <b>{eventTitle(event)}</b>
-                    <small>
-                      <span translate="no">#{event.sequence} · {event.scenarioName ?? event.scenario}</span>
-                    </small>
-                  </div>
+                  <span className={`history-event-icon ${combined ? "combined" : summaries[0]?.kind || "legacy"}`} aria-hidden="true"><KindIcon size={16} /></span>
+                  <span className="history-event-summary">
+                    <span className="history-event-title"><b translate="no" dir={!combined && summaries[0]?.kind === "plate" ? "ltr" : "auto"}>{title}</b><small className="history-reference" translate="no" dir="ltr">#{event.sequence}</small></span>
+                    <small className="history-event-context" translate="no">{combined ? summaries.map((item, index) => <React.Fragment key={item.kind}>{index > 0 && " · "}<bdi dir={item.kind === "plate" ? "ltr" : "auto"}>{item.value}</bdi></React.Fragment>) : <bdi>{context}</bdi>}</small>
+                  </span>
                 </span>
-                <span>
-                  {s(event.source.cameraName, s(event.source.cameraId, "—"))}
-                  <small className="block-muted">
-                    {s(event.source.roiName, "")}
-                  </small>
+                <span className="history-source-cell">
+                  <span translate="no">{s(event.source.cameraName, s(event.source.cameraId, "—"))}</span>
+                  <small translate="no">{s(event.source.roiName, "—")}</small>
                 </span>
                 <span className="history-kind-cell">
                   <EventRecordBadge kind={event.recordKind} />
-                  {event.recordKind === "Scenario" && <small>{event.trigger.matched ? "اعلان منطبق" : "ثبت‌شده"}</small>}
+                  {event.recordKind === "Scenario" && <small className={event.trigger.matched ? "history-notification-matched" : ""}>{event.trigger.matched ? "اعلان منطبق" : "ثبت‌شده"}</small>}
                 </span>
-                <span>{fmtDate(event.occurredAtUtc)}</span>
-                <ChevronLeft size={15} />
+                <time className="history-time-cell" dateTime={validDate ? event.occurredAtUtc : undefined} translate="no">
+                  <span dir="ltr">{validDate ? historyTime.format(occurred) : "—"}</span>
+                  <small dir="ltr">{validDate ? historyDate.format(occurred) : "—"}</small>
+                </time>
+                {language === "fa" ? <ChevronLeft className="history-row-arrow" size={14} /> : <ChevronRight className="history-row-arrow" size={14} />}
               </button>
-            ))}
+            ); })}
             {events.isPending ? <Loading /> : events.error ? <ErrorBox message={events.error.message} /> : !previewList.length && (
               <Empty
                 icon={Activity}
@@ -5225,14 +5238,14 @@ function Events() {
             <div className="event-pagination" aria-label="صفحه‌بندی رخدادها">
               <Button
                 variant="ghost"
-                icon={ChevronRight}
+                icon={language === "fa" ? ChevronRight : ChevronLeft}
                 disabled={activePage === 0}
                 onClick={() => setPage((current) => Math.max(0, current - 1))}
               >
                 قبلی
               </Button>
-              <span>
-                صفحهٔ {activePage + 1} از {pageCount} · نمایش {pageStart + 1} تا {pageEnd} از {previewList.length}
+              <span translate="no">
+                {language === "fa" ? `${(pageStart + 1).toLocaleString("fa-IR")}–${pageEnd.toLocaleString("fa-IR")} از ${previewList.length.toLocaleString("fa-IR")} · صفحهٔ ${(activePage + 1).toLocaleString("fa-IR")} از ${pageCount.toLocaleString("fa-IR")}` : `${pageStart + 1}–${pageEnd} of ${previewList.length} · Page ${activePage + 1} of ${pageCount}`}
               </span>
               <label className="event-page-size">
                 <span>تعداد</span>
@@ -5252,7 +5265,7 @@ function Events() {
               </label>
               <Button
                 variant="ghost"
-                icon={ChevronLeft}
+                icon={language === "fa" ? ChevronLeft : ChevronRight}
                 disabled={activePage >= pageCount - 1}
                 onClick={() => setPage((current) => Math.min(pageCount - 1, current + 1))}
               >
@@ -5266,12 +5279,13 @@ function Events() {
   );
 }
 function EventRecordBadge({ kind }: { kind: DetectionEvent["recordKind"] }) {
-  return <span className={`history-record-kind ${kind === "Scenario" ? "scenario" : kind === "Detection" ? "processing" : "legacy"}`}>
+  const { language } = useLanguage();
+  return <span translate="no" className={`history-record-kind ${kind === "Scenario" ? "scenario" : kind === "Detection" ? "processing" : "legacy"}`}>
     {kind === "Scenario" ? <BellRing size={14} /> : kind === "Detection" ? <Activity size={14} /> : <Database size={14} />}
-    {kind === "Scenario" ? "تریگر" : kind === "Detection" ? "پردازش" : "سابقهٔ قدیمی"}
+    {translateText(kind === "Scenario" ? "تریگر" : kind === "Detection" ? "پردازش" : "سابقهٔ قدیمی", language)}
   </span>;
 }
-function EventPreview({ id, onDeleted }: { id: string; onDeleted?: (count: number) => void }) {
+function EventPreview({ id, onDeleted, onClose }: { id: string; onDeleted?: (count: number) => void; onClose?: () => void }) {
   const event = useEvent(id);
   const [payloadOpen, setPayloadOpen] = useState(false);
   const deletion = useDeleteEvents();
@@ -5311,6 +5325,7 @@ function EventPreview({ id, onDeleted }: { id: string; onDeleted?: (count: numbe
     <div className="panel event-preview">
       {pendingDelete && <HistoryDeleteDialog message={pendingDelete.message} onConfirm={confirmDelete} onCancel={() => setPendingDelete(undefined)} />}
       {deletion.error && <div className="history-delete-error" role="alert">{deletion.error.message}</div>}
+      {onClose && <div className="history-preview-heading"><span>جزئیات رخداد <b translate="no">#{item.sequence}</b></span><Button variant="ghost" icon={X} onClick={onClose}>بستن</Button></div>}
       <div className="event-record-meta">
         <span><b>دوربین</b>{s(item.source.cameraName, s(item.source.cameraId, "—"))}</span>
         <span><b>ROI</b>{s(item.source.roiName, "—")}</span>
@@ -5330,7 +5345,7 @@ function EventPreview({ id, onDeleted }: { id: string; onDeleted?: (count: numbe
         {Object.entries(item.detectionIds ?? {}).map(([kind, detectionId]) => (
           <span key={kind}><b>{kind === "plate" ? "رفرنس پلاک" : kind === "face" ? "رفرنس چهره" : "رفرنس کف دست"}</b><Link to={`/events/${detectionId}`}>#{detectionId} · مشاهدهٔ تشخیص</Link></span>
         ))}
-        {item.source.notificationSuppressed === true && <span><b>اعلان</b>به علت فاصلهٔ زمانی ارسال نشد؛ رکورد محفوظ است</span>}
+        {item.source.notificationSuppressed === true && <span><b>اعلان</b>ارسال‌نشده</span>}
         <span><b>Trigger</b>{item.recordKind === "Detection" ? "فقط ثبت تشخیص" : Boolean(item.trigger.matched) ? "matched" : "stored"}</span>
         <div className="event-record-meta-actions">
           <ActionBar><Button variant="danger" icon={Trash2} disabled={deletion.isPending} onClick={removeRecord}>

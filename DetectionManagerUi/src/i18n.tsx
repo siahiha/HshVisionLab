@@ -5,6 +5,9 @@ export type Language = "fa" | "en";
 const storageKey = "hsh-vision-language";
 
 const english: Record<string, string> = {
+  "جستجوی تاریخچه": "Search history",
+  "بازهٔ تاریخچه": "History date range",
+  "ارسال‌نشده": "Not sent",
   "حذف فراخوانی": "Delete invocation",
   "حذف پردازش": "Delete processing task",
   "حذف فیلد": "Delete field",
