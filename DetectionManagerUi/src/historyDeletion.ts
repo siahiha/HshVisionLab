@@ -1,9 +1,17 @@
-import type { EventDeletionRequest, EventDeletionStatus } from './api'
+import type { EventDeletionStatus, RejectedPlateDeletionRequest } from './api'
 
-type Transport = {
-  startEventDeletion(selection: EventDeletionRequest, id: string): Promise<EventDeletionStatus>
+type Transport<Selection> = {
+  startEventDeletion(selection: Selection, id: string): Promise<EventDeletionStatus>
   eventDeletion(id: string): Promise<EventDeletionStatus>
   cancelEventDeletion(id: string): Promise<EventDeletionStatus>
+}
+export function rejectedPlateDateRange(fromDay: string, toDay: string): RejectedPlateDeletionRequest | undefined {
+  if (!fromDay || !toDay || fromDay > toDay) return
+  const start = new Date(`${fromDay}T00:00:00`)
+  const end = new Date(`${toDay}T23:59:59.999`)
+  if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime())) return
+  // The service stores .NET ticks. Include the last fraction of the local end day.
+  return { scope: 'range', fromUtc: start.toISOString(), toUtc: end.toISOString().replace('999Z', '9999999Z') }
 }
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 function operationId() {
@@ -29,14 +37,14 @@ export function deletionFailureMessage(status: EventDeletionStatus, language: st
 
 // A stable client ID makes retries safe if the start response is lost. Cancel
 // stays pending until the server acknowledges it; hiding the dialog is not cancel.
-export class HistoryDeletionSession {
+export class HistoryDeletionSession<Selection> {
   private started = false
   private cancelRequested = false
   private cancelAcknowledged = false
   private cancelling = false
   private status: EventDeletionStatus
 
-  constructor(private transport: Transport, private changed: (status: EventDeletionStatus, connectionLost: boolean) => void,
+  constructor(private transport: Transport<Selection>, private changed: (status: EventDeletionStatus, connectionLost: boolean) => void,
     id = operationId(), private delay = pause) {
     this.status = { id, state: 'Preparing', totalCount: null, processedCount: 0, deletedCount: 0, isFinished: false }
   }
@@ -68,7 +76,7 @@ export class HistoryDeletionSession {
     finally { this.cancelling = false }
   }
 
-  async run(selection: EventDeletionRequest): Promise<EventDeletionStatus> {
+  async run(selection: Selection): Promise<EventDeletionStatus> {
     this.publish(this.status)
     while (!this.status.isFinished) {
       try {

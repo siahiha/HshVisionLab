@@ -1,0 +1,7 @@
+{
+  "task": "plate_ocr",
+  "decoder": "satpa_yolo",
+  "alphabet": "latin_plate",
+  "inputWidth": 384,
+  "inputHeight": 128
+}

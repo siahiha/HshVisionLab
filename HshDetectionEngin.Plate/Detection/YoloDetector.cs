@@ -29,7 +29,8 @@ internal sealed class YoloDetector : IDisposable
     private string[] _classNames = [];
     private int[] _classIds = [];
 
-    private Mat? _letterbox;
+    private Mat? _inputImage;
+    private bool _stretchInput;
     private Mat? _resized;
     private readonly Mat[] _plane8 = new Mat[3];
     private readonly Mat[] _plane32 = new Mat[3];
@@ -42,7 +43,7 @@ internal sealed class YoloDetector : IDisposable
     private RunOptions? _runOptions;
     private Dictionary<string, OrtValue>? _inputs;
 
-    private double _scale = 1;
+    private float _sourceScaleX = 1, _sourceScaleY = 1;
     private int _padX, _padY;
 
     private readonly List<Candidate> _cands = new(512);
@@ -51,8 +52,8 @@ internal sealed class YoloDetector : IDisposable
 
     public double LastInferenceMs { get; private set; }
     public double LastPreprocessMs { get; private set; }
-    public int InputWidth => _opt.InputWidth;
-    public int InputHeight => _opt.InputHeight;
+    public int InputWidth { get; private set; }
+    public int InputHeight { get; private set; }
     public string ModelPath => _opt.ModelPath;
     public int ClassCount => _classNames.Length;
     public bool HasCharacterClasses { get; private set; }
@@ -61,7 +62,15 @@ internal sealed class YoloDetector : IDisposable
     public YoloDetector(YoloOptions opt)
     {
         _opt = opt;
-        Load();
+        try
+        {
+            Load();
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
     }
 
     /// <summary>Live-update thresholds without rebuilding the session.</summary>
@@ -77,7 +86,7 @@ internal sealed class YoloDetector : IDisposable
         if (!File.Exists(_opt.ModelPath))
             throw new FileNotFoundException($"Model not found: {_opt.ModelPath}");
 
-        var so = new SessionOptions
+        using var so = new SessionOptions
         {
             GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
             ExecutionMode = ExecutionMode.ORT_SEQUENTIAL,
@@ -93,6 +102,9 @@ internal sealed class YoloDetector : IDisposable
         _session = new InferenceSession(runtimeModelPath, so);
         _inputName = _session.InputNames.First();
         _outputNames = _session.OutputNames.ToArray();
+        var nativeSize = GetFixedStretchInputSize(_session, _session.InputMetadata[_inputName]);
+        _stretchInput = nativeSize.HasValue;
+        (InputWidth, InputHeight) = nativeSize ?? (_opt.InputWidth, _opt.InputHeight);
 
         if (_session.ModelMetadata.CustomMetadataMap.TryGetValue("names", out var raw))
             _classNames = ParseClassNames(raw);
@@ -112,12 +124,12 @@ internal sealed class YoloDetector : IDisposable
         HasCharacterClasses = _opt.ForcedClassId is null && _classNames.Any(name =>
             PersianPlate.ClassIdOfLabel(name) is >= 0 and not PersianPlate.PlateClassId);
 
-        int w = _opt.InputWidth;
-        int h = _opt.InputHeight;
-        int n = w * h;
+        int w = InputWidth;
+        int h = InputHeight;
+        int n = checked(w * h);
 
-        _letterbox = new Mat(h, w, DepthType.Cv8U, 3);
-        _resized = new Mat();
+        _inputImage = new Mat(h, w, DepthType.Cv8U, 3);
+        if (!_stretchInput) _resized = new Mat();
 
         for (int c = 0; c < 3; c++)
         {
@@ -125,7 +137,7 @@ internal sealed class YoloDetector : IDisposable
             _plane32[c] = new Mat(h, w, DepthType.Cv32F, 1);
         }
 
-        _srcVec = new VectorOfMat(_letterbox);
+        _srcVec = new VectorOfMat(_inputImage);
         _dstVec = new VectorOfMat(
             _plane8[0],
             _plane8[1],
@@ -148,9 +160,23 @@ internal sealed class YoloDetector : IDisposable
 
         ModelInfo =
             $"{Path.GetFileName(runtimeModelPath)} | " +
-            $"in {_opt.InputWidth}x{_opt.InputHeight} | " +
+            $"in {InputWidth}x{InputHeight} | " +
             $"CPU x{so.IntraOpNumThreads} | " +
             $"classes {_classNames.Length}";
+    }
+
+    internal static (int Width, int Height)? GetFixedStretchInputSize(InferenceSession session, NodeMetadata input)
+    {
+        if (!session.ModelMetadata.CustomMetadataMap.TryGetValue("plate_resize_mode", out string? mode) ||
+            !string.Equals(mode, "stretch", StringComparison.Ordinal))
+            return null;
+
+        int[] dimensions = input.Dimensions;
+        if (input.ElementType != typeof(float) || dimensions.Length != 4 ||
+            dimensions[0] != 1 || dimensions[1] != 3 || dimensions[2] <= 0 || dimensions[3] <= 0)
+            throw new InvalidDataException("A stretch-mode detector must declare a fixed float input shaped [1, 3, height, width].");
+
+        return (dimensions[3], dimensions[2]);
     }
 
     private static string[] ParseClassNames(string metadataValue)
@@ -165,23 +191,33 @@ internal sealed class YoloDetector : IDisposable
 
     public List<PlateDetection> Detect(Mat bgrFrame)
     {
-        if (_session is null || _inputTensor is null || _letterbox is null || _resized is null ||
+        if (_session is null || _inputTensor is null || _inputImage is null ||
             _inputBuffer is null || _runOptions is null || _srcVec is null || _dstVec is null)
             throw new InvalidOperationException("Detector not initialized.");
 
         var swPre = Stopwatch.StartNew();
-        int iw = _opt.InputWidth, ih = _opt.InputHeight, n = iw * ih;
+        int iw = InputWidth, ih = InputHeight, n = iw * ih;
 
-        // ---- Letterbox: aspect-preserving resize + gray padding ----
-        _scale = Math.Min((double)iw / bgrFrame.Width, (double)ih / bgrFrame.Height);
-        int nw = Math.Max(1, (int)Math.Round(bgrFrame.Width * _scale));
-        int nh = Math.Max(1, (int)Math.Round(bgrFrame.Height * _scale));
-        _padX = (iw - nw) / 2;
-        _padY = (ih - nh) / 2;
+        if (_stretchInput)
+        {
+            _sourceScaleX = (float)bgrFrame.Width / iw;
+            _sourceScaleY = (float)bgrFrame.Height / ih;
+            CvInvoke.Resize(bgrFrame, _inputImage, new Size(iw, ih), 0, 0, Inter.Linear);
+        }
+        else
+        {
+            // Aspect-preserving resize and gray padding for the existing models.
+            double scale = Math.Min((double)iw / bgrFrame.Width, (double)ih / bgrFrame.Height);
+            int nw = Math.Max(1, (int)Math.Round(bgrFrame.Width * scale));
+            int nh = Math.Max(1, (int)Math.Round(bgrFrame.Height * scale));
+            _padX = (iw - nw) / 2;
+            _padY = (ih - nh) / 2;
+            _sourceScaleX = _sourceScaleY = (float)(1.0 / scale);
 
-        CvInvoke.Resize(bgrFrame, _resized, new Size(nw, nh), 0, 0, Inter.Linear);
-        CvInvoke.CopyMakeBorder(_resized, _letterbox, _padY, ih - nh - _padY, _padX, iw - nw - _padX,
-            BorderType.Constant, new MCvScalar(114, 114, 114));
+            CvInvoke.Resize(bgrFrame, _resized!, new Size(nw, nh), 0, 0, Inter.Linear);
+            CvInvoke.CopyMakeBorder(_resized!, _inputImage, _padY, ih - nh - _padY, _padX, iw - nw - _padX,
+                BorderType.Constant, new MCvScalar(114, 114, 114));
+        }
 
         // Split BGR -> three 8U planes reordered as RGB
         CvInvoke.MixChannels(_srcVec, _dstVec, FromTo);
@@ -273,7 +309,6 @@ internal sealed class YoloDetector : IDisposable
             Array.Clear(_suppressed, 0, _cands.Count);
 
         float iouThr = _opt.NmsIoUThreshold;
-        float invScale = (float)(1.0 / _scale);
 
         for (int oi = 0; oi < _order.Count; oi++)
         {
@@ -290,11 +325,10 @@ internal sealed class YoloDetector : IDisposable
                 if (IoU(a, b) > iouThr) _suppressed[jdx] = true;
             }
 
-            // letterbox coords -> source frame coords (clamped)
-            float x1 = (a.Cx - a.W * 0.5f - _padX) * invScale;
-            float y1 = (a.Cy - a.H * 0.5f - _padY) * invScale;
-            float x2 = (a.Cx + a.W * 0.5f - _padX) * invScale;
-            float y2 = (a.Cy + a.H * 0.5f - _padY) * invScale;
+            float x1 = (a.Cx - a.W * 0.5f - _padX) * _sourceScaleX;
+            float y1 = (a.Cy - a.H * 0.5f - _padY) * _sourceScaleY;
+            float x2 = (a.Cx + a.W * 0.5f - _padX) * _sourceScaleX;
+            float y2 = (a.Cy + a.H * 0.5f - _padY) * _sourceScaleY;
             x1 = Math.Clamp(x1, 0, srcW - 1);
             y1 = Math.Clamp(y1, 0, srcH - 1);
             x2 = Math.Clamp(x2, 1, srcW);
@@ -339,6 +373,6 @@ internal sealed class YoloDetector : IDisposable
         foreach (var m in _plane8) m?.Dispose();
         foreach (var m in _plane32) m?.Dispose();
         _resized?.Dispose();
-        _letterbox?.Dispose();
+        _inputImage?.Dispose();
     }
 }

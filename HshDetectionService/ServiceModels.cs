@@ -37,7 +37,19 @@ public sealed class ServiceSecuritySettings
 
 public sealed class ServiceRuntimeSettings
 {
+    public const float DefaultRejectedPlateMinimumBoxConfidence = 0.80f;
+    private float _rejectedPlateMinimumBoxConfidence = DefaultRejectedPlateMinimumBoxConfidence;
+
     public bool AutoStartCameras { get; set; } = true;
+    public bool RecordRejectedPlates { get; set; } = true;
+    public float RejectedPlateMinimumBoxConfidence
+    {
+        get => _rejectedPlateMinimumBoxConfidence;
+        set => _rejectedPlateMinimumBoxConfidence = float.IsFinite(value)
+            ? Math.Clamp(value, 0f, 1f)
+            : DefaultRejectedPlateMinimumBoxConfidence;
+    }
+
     public int PreviewFps { get; set; } = 15;
     public int MaxEventQueueLength { get; set; } = 8;
 }

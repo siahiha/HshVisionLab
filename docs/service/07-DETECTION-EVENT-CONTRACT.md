@@ -2,7 +2,7 @@
 
 ## 1. هدف قرارداد
 
-> **تکمیل ناهمزمان trackها: Windows پیاده‌سازی شده؛ Service/Web هنوز فعال نشده است.** در حالت TrackAndQueue تعریف‌شده در [معماری](../ARCHITECTURE.md)، TrackUpdate صرفاً دادهٔ موقت نمایش است و event تشخیص نیست. تنها CompletedDetection پذیرفته‌شده وارد policyهای association/history/trigger می‌شود. source frame، زمان مشاهده، bounds و artifact باید از snapshot همان نمونهٔ بافر گرفته شوند، نه latest-frame زمان تکمیل. زمان completion از زمان مشاهده جداست و association بر مبنای زمان مشاهده انجام می‌شود. صف completion حافظه‌ای است؛ replay فقط رخداد نهایی ثبت‌شده را پوشش می‌دهد. در payload محلی Windows، metadata شامل `SampleId`، `SourceFrameSequence`، `SourceFrameCapturedAtUtc`، `CompletedAtUtc`، `RuntimeInstanceId`، `RuntimeGeneration` و شناسه/نام/نسخهٔ تعریف تشخیص است. نگاشت نسخه‌بندی‌شدهٔ آن‌ها به envelope سرویس ادامهٔ توسعه است؛ payload سرویس با این پیاده‌سازی تغییر نکرده است.
+> حالت `TrackAndQueue` در برنامهٔ Windows فعال است. سرویس وب دوربین را در حالت `Inline` اجرا می‌کند. در Windows، نمونهٔ درانتظار فقط در نمایش زنده دیده می‌شود. رویداد تکمیل‌شده فریم، زمان مشاهده و کادر نمونهٔ مربوط به تصمیم نهایی را نگه می‌دارد. `SampleId`، `SourceFrameSequence`، `SourceFrameCapturedAtUtc`، `CompletedAtUtc`، `RuntimeInstanceId` و `RuntimeGeneration` جزو metadata محلی Windows هستند. قرارداد سرویس برای زمان و فریم، `occurredAtUtc` و `source.sourceFrameSequence` را منتشر می‌کند. [معماری](../ARCHITECTURE.md)
 
 ظرفیت بافر هر نوع نمونه مستقل است و worker، تعریف تشخیص انتخاب‌شده از تنظیمات عمومی دوربین را اجرا می‌کند. در metadata محلی Windows، `RecognitionDefinitionId`، `RecognitionDefinitionName` و `RecognitionDefinitionRevision` مقصد را جدا از `ProcessingItemId` و `RoiId` مبدا مشخص می‌کنند. اشتراک یک تعریف بین چند ROI نباید منبع نمونه یا کلید track را از بین ببرد؛ تغییر تعریف نیز نباید نتیجهٔ نسخهٔ قدیمی را با نام تنظیمات جدید منتشر کند.
 
@@ -162,7 +162,9 @@
 }
 ```
 
-این نمونه شکل واقعی component ساخته‌شده در `DetectionRuntimeHost` است. در OCR مستقل، `classId` و گاهی `bounds` می‌توانند `null` باشند؛ در مسیر legacy character detector، `classId` ممکن است مقدار عددی داشته باشد. اگر OCR مستقل خاموش باشد، `recognitionConfidence=0` و `recognitionModel=null` است و جزئیات character فقط در صورت تولید توسط detector پر می‌شود. فیلدهای `rawText`، `normalizedText`، `ocr` و شیء `model` در payload فعلی وجود ندارند. متن فقط وقتی پذیرفته می‌شود که الگوی کد، یعنی دو رقم، یک حرف فارسی و پنج رقم، را داشته باشد.
+`plateConfidence` و `plateThreshold` به کادر پلاک مربوط‌اند. `recognitionSource` منشأ متن را نشان می‌دهد. مقدار `Detector` یعنی مدل تشخیص پلاک حروف را خوانده است. `Ocr` برای مدل مستقل و `OcrFallback` برای زمانی است که مدل ترکیبی متن قابل‌اعتماد نداده و خوانش مستقل استفاده شده است. `recognitionModel` نام فایل مدلِ تولیدکنندهٔ شواهد است و `recognitionConfidence` امتیاز خوانش ثبت‌شده است. برای خوانش مستقیم آشکارساز، میانگین امتیاز نویسه‌ها محاسبه می‌شود و در صورت نبود نویسه صفر است. در OCR مستقل، `characters[].classId` تهی است. `bounds` برای نویسه‌ای که مختصات قابل انتساب به فریم ندارد نیز می‌تواند تهی باشد.
+
+متن پلاک ایرانی الگوی دو رقم، یک حرف فارسی و پنج رقم را دارد. وقتی شواهد از OCR لاتین می‌آید، component شامل `plateAlphabet: "latin_plate"` و `isValidIranianPlate: false` است. پذیرش خوانش در هر دو الفبا با `status` (`Accepted` یا `Rejected`) مشخص می‌شود.
 
 ## 6. سناریوی `FaceRecognition`
 
@@ -317,7 +319,7 @@ VehiclePersonAssociation
 | Artifact | محتوا |
 | --- | --- |
 | `FullFrameRaw` | فریم اصلی بدون Drawing؛ در مسیر فعلی برای اولین source frame ذخیره می‌شود |
-| `AssociatedFrameRaw` | فریم خام source دیگری که برای association زمانی همان event ذخیره می‌شود |
+| `AssociatedFrameRaw` | نوع پیش‌بینی‌شده برای فریم همراه در association زمانی |
 | `FullFrameAnnotated` | فریم کامل همراه ROIها و کادرهای detection؛ در مسیر فعلی تولید نمی‌شود |
 | `RoiRaw` | crop خام ROI؛ در مسیر فعلی تولید نمی‌شود |
 | `RoiAnnotated` | crop ROI همراه Drawing محلی؛ در مسیر فعلی تولید نمی‌شود |
@@ -327,12 +329,7 @@ VehiclePersonAssociation
 | `PalmCrop` | crop نهایی component کف دست |
 | `CharacterCrop` | crop یا image sheet characterها؛ در مسیر فعلی تولید نمی‌شود |
 
-در پیاده‌سازی فعلی آرشیو تشخیص، برای هر event یک `FullFrameRaw` از اولین source
-frame یکتا ذخیره می‌شود؛ اگر association زمانی frame دیگری داشته باشد، آن frame
-با نوع `AssociatedFrameRaw` ذخیره می‌شود. برای componentها، `PlateCrop` برای
-پلاک، `DetectionCrop` برای چهره و `PalmCrop` برای کف دست ساخته می‌شود و `FaceAlignedCrop` فقط در صورت
-وجود metadata مربوطه اضافه می‌گردد. `RoiRaw` و artifactهای annotated در مسیر
-فعلی آرشیو ساخته نمی‌شوند.
+هر مشاهدهٔ جدید، `FullFrameRaw` و برش همان تشخیص را ذخیره می‌کند. نوع برش برای پلاک `PlateCrop`، برای چهره `DetectionCrop` و برای کف دست `PalmCrop` است. `FaceAlignedCrop` در صورت وجود تصویر هم‌تراز در metadata اضافه می‌شود. هنگام خواندن سناریو، سرویس descriptorهای مشاهده‌های مرتبط را با `detectionId` آن‌ها برمی‌گرداند، مگر اینکه پروفایل `includeArtifacts=false` داشته باشد. در یک association زمانی، شناسه و شمارهٔ فریم هر تصویر به مشاهدهٔ خودش تعلق دارد.
 
 هر artifact:
 
@@ -351,20 +348,38 @@ frame یکتا ذخیره می‌شود؛ اگر association زمانی frame د
 }
 ```
 
-تصاویر باید قبل از broadcast پایدار شوند یا حداقل در یک outbox قابل‌بازیابی قرار گیرند. در غیر این صورت replay metadata انجام می‌شود ولی تصویر event قطع‌شده ممکن است وجود نداشته باشد.
-
-`FullFrameAnnotated`، `RoiRaw`، `RoiAnnotated` و `CharacterCrop` در قرارداد
-آینده قابل تعریف‌اند، اما در مسیر فعلی `DetectionRuntimeHost` تولید نمی‌شوند؛
-مسیر فعلی از `FullFrameRaw`، در صورت نیاز `AssociatedFrameRaw`، و cropهای
-`PlateCrop` یا `DetectionCrop` استفاده می‌کند.
+ثبت metadata قبل از نوشتن JPEG انجام می‌شود. اگر نوشتن تصویر شکست بخورد یا سرویس بین دو مرحله متوقف شود، رکورد می‌تواند بدون تصویر یا با بخشی از تصاویر در دسترس بماند.
 
 ## 11. Payload live، replay و Webhook
 
-هر سه کانال باید همین event contract را استفاده کنند:
+| مصرف‌کننده | پیام یا پاسخ | زمان تحویل |
+| --- | --- | --- |
+| پنل مدیریت با `SubscribeHistory` | `history` شامل رکورد تشخیص یا سناریو | بلافاصله پس از ثبت metadata. فهرست تصاویر می‌تواند خالی یا ناقص باشد. |
+| همان اتصال مدیریت | `historyArtifacts` شامل `eventId`، `sequence` و `artifacts` | پس از مرحلهٔ تصاویر. کلاینت فهرست تصاویر همان رکورد را جایگزین می‌کند. |
+| کلاینت با `Subscribe` | `detection` برای سناریوی مطابق اشتراک | پس از مرحلهٔ تصاویر. replay خارجی نیز از شمارهٔ سناریوهای آماده استفاده می‌کند. |
+| Invocation | کار مربوط به سناریوی واجد شرایط | پس از پایان مرحلهٔ تصاویر در دسترس worker ارسال قرار می‌گیرد. [قرارداد Invocation](08-INVOCATIONS.md) |
 
-- SignalR: metadata کامل + artifact descriptors
-- Replay API: metadata کامل + artifact descriptors
-- Webhook: metadata کامل + URL امضاشده یا قابل‌دسترسی برای artifactها
+پنل پس از اتصال مجدد می‌تواند آخرین descriptorهای ذخیره‌شده را از API تاریخچه بخواند. پایان مرحلهٔ تصاویر تضمین نمی‌کند که همهٔ JPEGها با موفقیت نوشته شده‌اند.
+
+تصاویر جدید در `media/event-artifacts/yyyy-MM-dd/<eventId>/` ذخیره می‌شوند. نام پوشه تاریخ میلادی مشاهده در منطقهٔ زمانی سرویس است. آدرس دریافت تصاویر قدیمی و جدید از مسیر ثبت‌شده در رکورد به دست می‌آید.
+
+خوانش‌های ناموفق پلاک در جدول `RejectedPlateDetections` در `events.db` ثبت می‌شوند. متن خام، علت رد و میزان اطمینان همراه با زمان، دوربین و مشخصات فریم ثبت می‌شود. فریم کامل و برش پلاک در `media/rejected-plate-artifacts/yyyy-MM-dd/<eventId>/` قرار می‌گیرند. ثبت با خوانش تازهٔ یک کادر پلاک پذیرفته‌شده آغاز می‌شود. بازهٔ جلوگیری از تکرار از تنظیم همان پردازش گرفته می‌شود و از زمان اولین ثبت حساب می‌شود. در این بازه، مشاهده‌های تکراری همان خودرو شمارنده و زمان آخرین مشاهده را به‌روز می‌کنند.
+
+اگر پلاک‌خوان بخشی از پلاک را بخواند، نویسه‌های خوانده‌شده به ترتیب جایگاهشان در تصویر در متن خام ثبت می‌شوند. اگر پلاک‌خوان مستقل هیچ نویسه‌ای برنگرداند، نویسه‌های آشکارساز همان فریم در صورت وجود ثبت می‌شوند. پنل «خوانده نشد» را فقط برای متن خام خالی نمایش می‌دهد.
+
+فهرست و جزئیات این رکوردها از `/api/v1/rejected-plates` و `/api/v1/rejected-plates/{eventId}` خوانده می‌شود. پنل برای ثبت و تکمیل تصاویر، پیام `rejectedPlate` را با همان شناسه دریافت می‌کند. ترتیب رکوردها و صفحه‌بندی این فهرست مستقل از تاریخچهٔ تشخیص‌های معتبر است.
+
+رکورد آرشیو با `recordKind: "RejectedPlate"`، `eventType: "PlateRejected"` و `components.plate.status: "Rejected"` قابل شناسایی است. اتصال مدیریتی `SubscribeHistory` برای آن پیام کامل `rejectedPlate` دریافت می‌کند. بازخوانی پس از اتصال مجدد از REST آرشیو انجام می‌شود. سناریوها، پیام `detection` کلاینت و کارهای Invocation از مشاهدات پذیرفته‌شده ساخته می‌شوند.
+
+سرویس تکرار را در محدودهٔ دوربین، ROI، وظیفه و نشست پردازش بررسی می‌کند. در بازهٔ cooldown ابتدا همان `trackId` تطبیق داده می‌شود. در نبود تطابق track، تطابق یکتای متن نرمال‌شده و هم‌پوشانی کادر با IoU حداقل ۰٫۴۰ نیز ممکن است. برای متن خالی، حداقل IoU برابر ۰٫۵۵ و فاصلهٔ زمانی از آخرین مشاهده حداکثر یک ثانیه است. دو track دارای شناسهٔ متفاوت با هم ادغام نمی‌شوند. با cooldown صفر، هر خوانش واجد شرایط رکورد خود را می‌سازد. در خوانش تکراری، متن و تصاویر اولین مشاهده باقی می‌مانند و `source.sightingCount`، `lastSeenAtUtc` و `lastSeenFrameSequence` در رکورد به‌روز می‌شوند. شمارندهٔ جدید با بازخوانی REST در دسترس است.
+
+صفحهٔ «تشخیص نادرست» حذف یک رکورد، یک بازهٔ تاریخ یا کل آرشیو را همراه با تصاویر مربوطه در اختیار اپراتور می‌گذارد. برای حذف گروهی، پنل پس از تأیید اپراتور درخواست `POST /api/v1/rejected-plates/deletions` را با `scope: "all"` یا `scope: "range"` می‌فرستد. بازه بر پایهٔ زمان اولین ثبت است و هر دو مرز `fromUtc` و `toUtc` را دربر می‌گیرد. درخواست فقط رکوردهای موجود هنگام شروع عملیات را پوشش می‌دهد. شناسهٔ عملیات برای پیگیری پیشرفت و لغو آن از مسیر `/api/v1/event-deletions/{id}` استفاده می‌شود.
+
+گزینهٔ «ثبت تشخیص‌های نادرست پلاک» در تنظیمات سرویس برای همهٔ دوربین‌ها اعمال می‌شود. مقدار پیش‌فرض `runtime.recordRejectedPlates` برابر `true` است. با ذخیرهٔ مقدار `false`، ثبت خوانش‌های ردشدهٔ جدید متوقف می‌شود. رکوردهایی که پیش از خاموش‌کردن ثبت شده‌اند، مرحلهٔ ذخیرهٔ تصاویر خود را کامل می‌کنند و در تاریخچه قابل مشاهده‌اند.
+
+ثبت رکورد و عکس‌های تشخیص نادرست به خوانش تازه با متن ناقص، نویسهٔ خوانده‌نشده یا اطمینان پایین OCR محدود است. امتیاز کادر باید هم به آستانهٔ همان پردازش دوربین و هم به حداقل اطمینان کادر در تنظیمات ثبت تشخیص‌های نادرست برسد. پیش‌فرض آستانهٔ ثبت (`runtime.rejectedPlateMinimumBoxConfidence`) برابر ۰٫۸۰ است. خطای اجرای مدل و متن کامل و بااطمینانی که فقط قالب آن نامعتبر است، از ثبت کنار گذاشته می‌شوند.
+
+مقدار `components.plate.rejectionReason` برای دو علت قابل ثبت `IncompleteText` و `LowRecognitionConfidence` است. با فعال بودن OCR تکمیلی، خوانش‌های موقت در انتظار فریم تازه وارد آرشیو نمی‌شوند. وقتی تصمیم نهایی رد باشد، تصویر و شمارهٔ فریم همراه آن تصمیم در آرشیو ثبت می‌شود.
 
 برای eventهای کوچک، ارسال `DetectionCrop` به‌صورت multipart اختیاری است؛ Base64 برای فریم کامل توصیه نمی‌شود.
 

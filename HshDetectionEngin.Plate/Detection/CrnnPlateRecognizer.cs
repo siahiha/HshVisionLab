@@ -11,6 +11,7 @@ namespace HshDetectionEngin.Plate;
 internal interface IPlateTextRecognizer : IDisposable
 {
     double LastInferenceMs { get; }
+    bool UsesLatinAlphabet => false;
     PlateOcrResult Read(Mat crop);
 }
 

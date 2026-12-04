@@ -352,6 +352,8 @@ internal sealed class CameraPipelineCoordinator : IDisposable
                         Timestamp = DateTime.UtcNow,
                         SourceBounds = roi.Bounds,
                         OriginalFrameSize = sourceFrame.Size,
+                        CanDeferPlateReads = true,
+                        StreamGeneration = motionGeneration,
                         PreviousDetections = previous.ToArray()
                     });
 
@@ -411,6 +413,8 @@ internal sealed class CameraPipelineCoordinator : IDisposable
                     Timestamp = DateTime.UtcNow,
                     SourceBounds = roi.Bounds,
                     OriginalFrameSize = sourceFrame.Size,
+                    CanDeferPlateReads = true,
+                    StreamGeneration = motionGeneration,
                     PreviousDetections = []
                 });
 

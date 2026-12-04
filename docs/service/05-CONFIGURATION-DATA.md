@@ -26,8 +26,8 @@
  ├── license\
  │    └── license.hshlic
  ├── media\
- │    ├── event-crops\
- │    └── exports\
+ │    ├── event-artifacts\
+ │    └── rejected-plate-artifacts\
  └── logs\
 ```
 
@@ -63,6 +63,8 @@
 - webhookها
 - logging و metrics
 
+در بخش `runtime`، گزینهٔ `recordRejectedPlates` ثبت خوانش‌های ناموفق پلاک را کنترل می‌کند و پیش‌فرض آن `true` است. `rejectedPlateMinimumBoxConfidence` به‌طور پیش‌فرض `0.80` است. برای ثبت در این بایگانی، امتیاز **کادر** باید هم به این مقدار و هم به آستانهٔ کادر همان پردازش برسد. آستانهٔ **خواندن نویسه‌ها** در تنظیمات پردازش پلاکِ دوربین قرار دارد. [گزینه‌های OCR](../CONFIGURATION.md)
+
 تغییر `corsOrigins` در زمان start سرویس خوانده می‌شود و پس از ذخیره‌سازی نیازمند
 restart سرویس است.
 
@@ -86,17 +88,9 @@ FaceSamples، PalmSamples و PersonPlates را نیز پاک می‌کند.
 
 ### `events.db`
 
-برای رخداد و عملیات سرویس جداول جدا داشته باشد:
+رخدادهای عادی در `DetectionEvents`، ارجاع سناریو به تشخیص‌ها در `ScenarioDetections` و شمار مشاهدات تکراری در `RecordSightings` نگه‌داری می‌شوند. `InvocationJobs` و `InvocationLogs` به ارسال‌ها و سابقهٔ اجرای آن‌ها تعلق دارند.
 
-```text
-DetectionEvents
-EventArtifacts
-EventOutbox
-WebhookDeliveries
-EventCursorsAudit
-ServiceOperations
-VehiclePersonAssociations
-```
+خوانش‌های ردشدهٔ پلاک جدول و شمارهٔ ترتیبی مستقل در `RejectedPlateDetections` دارند. فایل‌های JPEG هر دو بایگانی در زیرپوشهٔ تاریخ محلی رخداد و سپس شناسهٔ رخداد قرار می‌گیرند. [قرارداد تصویر و رویداد](07-DETECTION-EVENT-CONTRACT.md) و [عملیات حذف و نگهداری](10-DATABASE-MAINTENANCE.md)
 
 دیتابیس رخداد نباید در transactionهای inference یا Identity Database قفل ایجاد کند.
 

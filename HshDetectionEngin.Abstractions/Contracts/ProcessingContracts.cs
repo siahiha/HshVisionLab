@@ -54,7 +54,14 @@ public sealed record AnalysisDetection(
     float Confidence,
     Rectangle Bounds,
     int? TrackId = null,
-    IReadOnlyDictionary<string, object?>? Metadata = null);
+    IReadOnlyDictionary<string, object?>? Metadata = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public PlateReadFollowUp? PlateFollowUp { get; init; }
+}
+
+public sealed record PlateReadFollowUp(Guid TrackKey, bool AwaitNextFrame, bool FirstRead, bool AcceptSingleFrame,
+    bool AlreadyRecognized = false);
 
 public sealed class ProcessingContext
 {
@@ -64,6 +71,8 @@ public sealed class ProcessingContext
     public required DateTime Timestamp { get; init; }
     public required Rectangle SourceBounds { get; init; }
     public required Size OriginalFrameSize { get; init; }
+    public bool CanDeferPlateReads { get; init; }
+    public long StreamGeneration { get; init; }
     public IReadOnlyList<AnalysisDetection> PreviousDetections { get; init; } = [];
 }
 

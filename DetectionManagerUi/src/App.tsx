@@ -12,6 +12,7 @@ import {
 } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { translateText, useLanguage } from "./i18n";
+import { useTheme } from "./theme";
 import {
   Activity,
   AlertTriangle,
@@ -36,6 +37,7 @@ import {
   Menu,
   Maximize2,
   Minimize2,
+  Moon,
   Move,
   Pause,
   Pencil,
@@ -50,6 +52,7 @@ import {
   Settings,
   ShieldCheck,
   SlidersHorizontal,
+  Sun,
   Trash2,
   UserRound,
   UsersRound,
@@ -68,6 +71,7 @@ import { DatabaseMaintenancePanel } from "./DatabaseMaintenancePanel";
 import { deletionFailureMessage } from "./historyDeletion";
 import { detectionPreviews, detectionSummaries } from "./detectionPresentation";
 import { DetectionHistoryCards } from "./DetectionHistoryCards";
+import { RejectedPlates } from "./RejectedPlates";
 import { detectionPanelLimit, detectionPanelQuery } from "./detectionFeed";
 import type { DetectionPanelMode } from "./detectionFeed";
 import {
@@ -116,7 +120,6 @@ import type {
   ProcessingTask,
   RoiPoint,
   ServiceSettings,
-  SettingsResponse,
   TriggerDefinition,
   TriggerTestEvaluationResult,
   InvocationDefinition,
@@ -128,6 +131,7 @@ const navItems = [
   { to: "/cameras", label: "مدیریت دوربین‌ها", icon: Camera },
   { to: "/faces", label: "مدیریت افراد", icon: UsersRound },
   { to: "/events", label: "تاریخچه تشخیص", icon: Archive },
+  { to: "/rejected-plates", label: "تشخیص نادرست", icon: ScanLine },
   { to: "/triggers", label: "تریگرها و کلاینت‌ها", icon: BellRing },
   { to: "/invocations", label: "فراخوانی‌ها", icon: Zap },
   { to: "/settings", label: "تنظیمات سرویس", icon: Settings },
@@ -140,13 +144,17 @@ const newId = () =>
     ? crypto.randomUUID().replaceAll("-", "")
     : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
 const clone = <T,>(value: T): T => structuredClone(value);
+const storedOptionKey = (task: ProcessingTask, key: string) => {
+  const pascal = key[0].toUpperCase() + key.slice(1);
+  return task.options && !(key in task.options) && pascal in task.options ? pascal : key;
+};
 const option = (task: ProcessingTask, key: string, fallback: unknown) =>
-  task.options?.[key] ?? fallback;
+  task.options?.[storedOptionKey(task, key)] ?? fallback;
 const setOption = (
   task: ProcessingTask,
   key: string,
   value: unknown,
-): ProcessingTask => ({ ...task, options: { ...task.options, [key]: value } });
+): ProcessingTask => ({ ...task, options: { ...task.options, [storedOptionKey(task, key)]: value } });
 const processingType = (value: unknown) =>
   s(value).toLocaleLowerCase() === "face"
     ? "Face"
@@ -186,6 +194,7 @@ function normalizeCameraSettings(value: CameraSettings): CameraSettings {
         processing: tasks.map((taskValue) => {
           const task = taskValue as Partial<ProcessingTask>;
           return {
+            ...task,
             id: s(task.id).trim() || newId(),
             type: processingType(task.type),
             name:
@@ -311,6 +320,7 @@ function eventPreviewArtifacts(event: DetectionEvent) {
 function App() {
   const [mobile, setMobile] = useState(false);
   const { language, toggleLanguage } = useLanguage();
+  const { theme, toggleTheme } = useTheme();
   const status = useServiceStatus();
 
   useEffect(() => {
@@ -388,8 +398,8 @@ function App() {
               <Zap size={20} />
             </div>
             <div>
-              <b>Vision Engine</b>
-              <span>DETECTION MANAGER</span>
+              <b>سرویس تشخیص</b>
+              <span>شرکت علم و صنعت نوید</span>
             </div>
             <button
               className="icon-button mobile-close"
@@ -446,10 +456,19 @@ function App() {
                 <Menu size={19} />
               </button>
               <Server size={16} />
-              <span>Vision Engine /</span>
+              <span>{translateText("سرویس تشخیص", language)} /</span>
               <PageTitle />
             </div>
             <div className="topbar-actions">
+              <button
+                type="button"
+                className="icon-button theme-button"
+                onClick={toggleTheme}
+                title={translateText(theme === "dark" ? "تم روز" : "تم شب", language)}
+                aria-label={translateText(theme === "dark" ? "تم روز" : "تم شب", language)}
+              >
+                {theme === "dark" ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}
+              </button>
               <button
                 className="language-button"
                 onClick={toggleLanguage}
@@ -476,6 +495,7 @@ function App() {
               <Route path="/faces" element={<Faces />} />
               <Route path="/events" element={<Events />} />
               <Route path="/events/:eventId" element={<EventDetail />} />
+              <Route path="/rejected-plates/:eventId?" element={<RejectedPlates />} />
               <Route path="/triggers" element={<Triggers />} />
               <Route path="/invocations" element={<Invocations />} />
               <Route path="/settings" element={<SettingsPage />} />
@@ -615,14 +635,17 @@ function Field({
 function Toggle({
   checked,
   onChange,
+  ariaLabel,
 }: {
   checked: boolean;
   onChange: (value: boolean) => void;
+  ariaLabel?: string;
 }) {
   return (
     <label className="switch">
       <input
         type="checkbox"
+        aria-label={ariaLabel}
         checked={checked}
         onChange={(e) => onChange(e.target.checked)}
       />
@@ -662,7 +685,7 @@ function Dashboard() {
   const cameras = useCameras();
   const settings = useSettings();
   const [detectionMode, setDetectionMode] = useState<DetectionPanelMode>(() => {
-    try { return localStorage.getItem("hsh-dashboard-detection-mode") === "processing" ? "processing" : "scenario"; }
+    try { const saved = localStorage.getItem("hsh-dashboard-detection-mode"); return saved === "processing" || saved === "rejected" ? saved : "scenario"; }
     catch { return "scenario"; }
   });
   const events = useEvents(detectionPanelQuery(detectionMode), detectionPanelLimit);
@@ -857,8 +880,8 @@ function Dashboard() {
         profiles={settings.data?.service.historySubscription?.profiles ?? []}
         loading={events.isPending}
         failed={events.isError}
-        onOpenHistory={() => navigate(`/events?${detectionPanelQuery(detectionMode).slice(1)}`)}
-        onOpenEvent={(eventId) => navigate(`/events/${eventId}`)}
+        onOpenHistory={() => navigate(detectionMode === "rejected" ? "/rejected-plates" : `/events?${detectionPanelQuery(detectionMode).slice(1)}`)}
+        onOpenEvent={(eventId) => navigate(`${detectionMode === "rejected" ? "/rejected-plates" : "/events"}/${encodeURIComponent(eventId)}`)}
       />
       </div>
       <section className="dashboard-grid dashboard-runtime-grid">
@@ -933,6 +956,7 @@ function DetectionHistoryPanel({
       <div className="detection-panel-modes" role="group" aria-label="نمایش پنل تشخیص بر حسب">
         <button type="button" aria-pressed={mode === "scenario"} onClick={() => onModeChange("scenario")}>تریگر ها</button>
         <button type="button" aria-pressed={mode === "processing"} onClick={() => onModeChange("processing")}>پردازش</button>
+        <button type="button" aria-pressed={mode === "rejected"} onClick={() => onModeChange("rejected")}>تشخیص نادرست</button>
       </div>
       {!events.length ? (
         <Empty
@@ -1663,6 +1687,7 @@ function CameraEditor({ id }: { id: string }) {
             modelFile: draft.modelFile,
             inputSize: draft.inputSize,
             preprocessing: draft.platePreprocessing,
+            supplementaryOcr: true,
             confidence: draft.confidence,
             nmsIoU: draft.nmsIoU,
             trackMaxMisses: draft.trackMaxMisses,
@@ -2911,6 +2936,8 @@ function GeneralSettings({
   profile: (name: "weak" | "balanced" | "high") => void;
   models: ModelInfo[];
 }) {
+  const definitions = draft.recognitionDefinitions ?? [];
+  const plateDefinitions = definitions.filter(definition => definition.kind === "Plate");
   return (
     <div className="settings-grid">
       <section className="panel">
@@ -2988,6 +3015,18 @@ function GeneralSettings({
           </Field>
         </div>
       </section>
+      {plateDefinitions.length > 0 && <section className="panel">
+        <div className="panel-head"><h3>Supplementary OCR for queued plates</h3></div>
+        <div className="form-grid">
+          {plateDefinitions.map(definition => <label key={definition.id} className="check-field">
+            <input type="checkbox" checked={definition.supplementaryOcr ?? true} onChange={(event) =>
+              update("recognitionDefinitions", definitions.map(item => item.id === definition.id
+                ? { ...item, supplementaryOcr: event.target.checked, revision: item.revision + 1 }
+                : item))} />
+            <span>{definition.name}</span>
+          </label>)}
+        </div>
+      </section>}
       <section className="panel">
         <div className="panel-head">
           <div>
@@ -3631,6 +3670,11 @@ function TaskEditor({
               capability="plateRecognition"
               wide
             />
+            {task.executionMode !== "TrackAndQueue" && <label className="check-field">
+              <input type="checkbox" checked={option(task, "supplementaryOcr", true) !== false}
+                onChange={(event) => set("supplementaryOcr", event.target.checked)} />
+              <span>Supplementary OCR</span>
+            </label>}
             <Field label="Recognition confidence">
               <input
                 type="number"
@@ -6212,21 +6256,19 @@ function Invocations() {
 }
 
 function SettingsPage() {
+  const { language } = useLanguage();
+  const rejectedPlatesLabel = translateText("ثبت تشخیص‌های نادرست پلاک", language);
+  const rejectedBoxConfidenceLabel = translateText("حداقل اطمینان کادر برای ثبت پلاک نادرست", language);
   const query = useSettings();
   const caps = useCapabilities();
   const models = useModels();
   const mutation = useMutation({
-    mutationFn: (body: {
-      revision: number;
-      detection?: SettingsResponse["detection"];
-      service?: ServiceSettings;
-    }) => api.saveSettings(body),
+    mutationFn: (body: { revision: number; service: ServiceSettings }) => api.saveSettings(body),
     onSuccess: () => void query.refetch(),
   });
   const reload = useMutation({ mutationFn: api.reload });
   const [draft, setDraft] = useState<{
     revision: number;
-    detection: SettingsResponse["detection"];
     service: ServiceSettings;
   }>();
   const [tab, setTab] = useState<"runtime" | "security" | "capabilities" | "database">(
@@ -6236,12 +6278,13 @@ function SettingsPage() {
     if (query.data)
       setDraft({
         revision: query.data.revision,
-        detection: clone(query.data.detection),
         service: clone(query.data.service),
       });
   }, [query.data]);
   if (query.isLoading || !draft) return <Loading />;
   const service = draft.service;
+  const rejectedBoxConfidence = service.runtime.rejectedPlateMinimumBoxConfidence ?? 0.80;
+  const rejectedBoxPercent = rejectedBoxConfidence.toLocaleString(language, { style: "percent", maximumFractionDigits: 2 });
   const setService = (next: ServiceSettings) =>
     setDraft({ ...draft, service: next });
   return (
@@ -6260,13 +6303,7 @@ function SettingsPage() {
             <Button
               icon={Save}
               disabled={mutation.isPending}
-              onClick={() =>
-                mutation.mutate({
-                  revision: draft.revision,
-                  detection: draft.detection,
-                  service,
-                })
-              }
+              onClick={() => mutation.mutate(draft)}
             >
               ذخیره همهٔ تنظیمات
             </Button>
@@ -6282,7 +6319,7 @@ function SettingsPage() {
           onClick={() => setTab("runtime")}
         >
           <Gauge size={16} />
-          Runtime و retention
+          زمان اجرا و نگهداری
         </button>
         <button
           className={tab === "security" ? "active" : ""}
@@ -6308,7 +6345,6 @@ function SettingsPage() {
                 <h3>Runtime</h3>
                 <span>Revision فعلی: {draft.revision}</span>
               </div>
-              <Badge tone="blue">API managed</Badge>
             </div>
             <div className="settings-sections">
               <SettingLine
@@ -6327,6 +6363,21 @@ function SettingsPage() {
                     }
                   />
                 }
+              />
+              <SettingLine
+                label={rejectedPlatesLabel}
+                control={<Toggle ariaLabel={rejectedPlatesLabel} checked={service.runtime.recordRejectedPlates ?? true}
+                  onChange={value => setService({ ...service, runtime: { ...service.runtime, recordRejectedPlates: value } })} />}
+              />
+              <SettingLine
+                label={rejectedBoxConfidenceLabel}
+                text={rejectedBoxPercent}
+                control={<input type="range" min="0" max="1" step="0.01"
+                  aria-label={rejectedBoxConfidenceLabel} aria-valuetext={rejectedBoxPercent}
+                  disabled={service.runtime.recordRejectedPlates === false} value={rejectedBoxConfidence}
+                  onChange={e => setService({ ...service, runtime: {
+                    ...service.runtime, rejectedPlateMinimumBoxConfidence: e.target.valueAsNumber,
+                  } })} />}
               />
               <SettingLine
                 label="Preview FPS"

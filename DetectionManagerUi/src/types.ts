@@ -28,6 +28,8 @@ export interface ProcessingTask {
   maxFps: number;
   threads: number;
   options: Record<string, unknown>;
+  executionMode?: "Inline" | "TrackAndQueue";
+  recognitionDefinitionId?: string;
   vehicleColor?: Partial<VehicleColorSettings>;
 }
 export interface VehicleColorSettings {
@@ -94,6 +96,13 @@ export interface CameraSettings {
   trackMaxMisses: number;
   processingSchemaVersion: number;
   rois: NamedRoi[];
+  recognitionDefinitions?: {
+    id: string;
+    name: string;
+    kind: string;
+    revision: number;
+    supplementaryOcr?: boolean;
+  }[];
   [key: string]: unknown;
 }
 import type { DatabaseMaintenanceSettings } from './databaseMaintenance';
@@ -106,6 +115,8 @@ export interface ServiceSettings {
   security: { apiKey: string; allowLoopbackWithoutApiKey: boolean };
   runtime: {
     autoStartCameras: boolean;
+    recordRejectedPlates?: boolean;
+    rejectedPlateMinimumBoxConfidence?: number;
     previewFps: number;
     maxEventQueueLength: number;
   };
@@ -274,7 +285,7 @@ export interface Artifact {
   downloadUrl: string;
 }
 export interface DetectionEvent {
-  recordKind?: 'Detection' | 'Scenario' | 'Legacy';
+  recordKind?: 'Detection' | 'Scenario' | 'Legacy' | 'RejectedPlate';
   scenarioId?: string;
   scenarioName?: string;
   detectionIds?: Record<string, number>;

@@ -12,6 +12,26 @@ string root = Path.Combine(AppContext.BaseDirectory, "test-data", Guid.NewGuid()
 var paths = new ServicePaths(root);
 paths.EnsureDirectories();
 DateTime now = DateTime.UtcNow;
+if (args.Contains("--supplementary-ocr"))
+{
+    PartialPlateDecoderChecks.Run(Check);
+    SupplementaryInlineChecks.Run(Check);
+    SupplementaryQueueChecks.Run(Check);
+    Console.WriteLine($"PASS: {checks} supplementary OCR checks.");
+    return;
+}
+if (args.Contains("--rejected-plate-storage"))
+{
+    await RejectedPlateStorageChecks.Run(Check, Path.Combine(root, "rejected-plate-storage"));
+    Console.WriteLine($"PASS: {checks} rejected plate storage checks.");
+    return;
+}
+if (args.Contains("--live-artifacts"))
+{
+    await LiveArtifactChecks.Run(Check, Path.Combine(root, "live-artifacts"));
+    Console.WriteLine($"PASS: {checks} live history and image delivery checks.");
+    return;
+}
 if (args.Contains("--preview-overlays"))
 {
     PreviewOverlayChecks.Run(Check, Path.Combine(root, "preview-overlays"));
@@ -184,7 +204,11 @@ using (var migrated = new EventStore(legacyPaths))
     Check(!ClientEventDelivery.IsNotification(migrated.Get("old")!), "Legacy records must not generate completion notifications");
     Check(migrated.Append(Observation("plate")).Sequence == 2, "Migration must preserve ID sequence");
 }
+SupplementaryInlineChecks.Run(Check);
+SupplementaryQueueChecks.Run(Check);
 RepeatFlowChecks.Run(Check, Path.Combine(root, "repeat-checks"), now);
+await LiveArtifactChecks.Run(Check, Path.Combine(root, "live-artifacts"));
+await RejectedPlateStorageChecks.Run(Check, Path.Combine(root, "rejected-plate-storage"));
 RecordKindReadChecks.Run(Check, Path.Combine(root, "record-kind-checks"), now);
 ScenarioPresentationChecks.Run(Check, Path.Combine(root, "presentation-checks"), now);
 ScenarioCooldownChecks.Run(Check, Path.Combine(root, "scenario-cooldown-checks"), now);

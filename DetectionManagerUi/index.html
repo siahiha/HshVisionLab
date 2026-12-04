@@ -1,9 +1,14 @@
 <!doctype html>
-<html lang="fa" dir="rtl" data-language="fa">
+<html lang="fa" dir="rtl" data-language="fa" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#08111f" />
+    <meta name="theme-color" content="#111214" />
+    <script>
+      try {
+        document.documentElement.dataset.theme = localStorage.getItem("hsh-vision-theme") === "light" ? "light" : "dark";
+      } catch { /* Keep the default theme when storage is unavailable. */ }
+    </script>
     <title>HSH Detection Manager</title>
   </head>
   <body>

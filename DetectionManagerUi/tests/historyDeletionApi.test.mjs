@@ -5,7 +5,40 @@ import ts from 'typescript';
 
 const source = (await readFile(new URL('../src/api.ts', import.meta.url), 'utf8')).replaceAll('import.meta.env', '({})');
 const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } });
-const { api, eventHistoryQuery } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`);
+const { api, eventHistoryQuery, rejectedArtifactPath } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`);
+
+test('rejected archive jobs send an explicit scope only to the rejected endpoint', async (t) => {
+  const captured = [];
+  t.mock.method(globalThis, 'fetch', async (path, init) => {
+    captured.push([init.method, path, JSON.parse(init.body)]);
+    return new Response(JSON.stringify({ maximumSequence: 93 }), { status: 202 });
+  });
+  const range = { scope: 'range', fromUtc: '2026-01-03T00:00:00Z', toUtc: '2026-01-03T23:59:59.9999999Z' };
+  for (const selection of [{ scope: 'all' }, range]) {
+    assert.equal((await api.startRejectedPlateDeletion(selection, 'job-id')).maximumSequence, 93);
+    assert.deepEqual(captured.at(-1), ['POST', '/api/v1/rejected-plates/deletions', { ...selection, operationId: 'job-id' }]);
+  }
+});
+
+test('rejected plate requests stay on the separate list, detail, remove and image routes', async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (path, init) => {
+    requests.push([init.method ?? 'GET', path]);
+    return new Response(null, { status: 204 });
+  });
+  await api.rejectedPlates(1000, 57);
+  await api.rejectedPlate('plate 2');
+  await api.deleteRejectedPlate('plate 2');
+  assert.deepEqual(requests, [
+    ['GET', '/api/v1/rejected-plates?limit=200&beforeSequence=57'],
+    ['GET', '/api/v1/rejected-plates/plate%202'],
+    ['DELETE', '/api/v1/rejected-plates/plate%202'],
+  ]);
+  const path = '/api/v1/rejected-plates/plate%202/artifacts/image-4';
+  assert.equal(rejectedArtifactPath('plate 2', 'image-4', path), path);
+  assert.equal(rejectedArtifactPath('plate 2', 'image-4', 'https://example.invalid' + path), undefined);
+  assert.equal(rejectedArtifactPath('plate 2', 'different-image', path), undefined);
+});
 
 test('progress API preserves deletion filters, operation identity and cancel path', async (t) => {
   const requests = [];

@@ -14,7 +14,7 @@
 
 ## محل و ساختار
 
-`settings.json` کنار `HshVisionLab.exe` ذخیره می‌شود. ساختار ریشه:
+برنامهٔ Windows تنظیمات دوربین را در `settings.json` کنار `HshVisionLab.exe` ذخیره می‌کند. سرویس فایل مستقل `config/settings.json` را کنار فایل اجرایی خودش نگه می‌دارد. نمونهٔ ساختار ریشه در هر دو فایل به شکل زیر است.
 
 ```json
 {
@@ -25,9 +25,20 @@
 
 نمونهٔ کامل و قابل‌ویرایش در [settings.optimized.example.json](../settings.optimized.example.json) قرار دارد. نقطه‌های ROI نرمال‌شده‌اند: `0..1` نسبت به عرض و ارتفاع تصویر اصلی.
 
-## OCR پشتیبان پلاک
+## خواندن پلاک و OCR تکمیلی
 
-در پردازش مستقیم، مدل ترکیبی مانند `EOS_IDR` ابتدا حروف خودش را ارائه می‌دهد. `Confidence` آستانهٔ کادر و `CharacterConfidence` آستانهٔ هر کاراکتر است. اگر هشت کاراکتر مطمئن متن معتبر ایرانی بسازند، همان متن استفاده می‌شود. با فعال‌بودن `CharacterRecognitionEnabled`، متن ناقص، نامعتبر یا کم‌اطمینان به OCR انتخاب‌شده در `CharacterModelFile` سپرده می‌شود؛ خروجی OCR نیز باید از `CharacterConfidence` عبور کند و قالب معتبر داشته باشد. در مدل صرفاً کادر، OCR فعال طبق قبل برای خواندن متن اجرا می‌شود. `CharacterMaxFps` فقط فراخوانی OCR را به‌ازای هر Track محدود می‌کند و متن مطمئن خود detector به OCR وابسته نیست. منبع متن در `RecognitionSource` مشخص و استفاده از پشتیبان روی پیش‌نمایش با `OCR fallback` نمایش داده می‌شود.
+در پردازش مستقیم، مدل ترکیبی مانند `EOS_IDR` ابتدا نویسه‌های خودش را می‌خواند. `Confidence` آستانهٔ کادر است. اگر هشت نویسه با امتیاز برابر یا بالاتر از `CharacterConfidence` پلاک ایرانی معتبری بسازند، همان متن پذیرفته می‌شود. با فعال بودن `CharacterRecognitionEnabled`، برش پلاک در صورت خوانش ناقص یا نامعتبر به مدل `CharacterModelFile` فرستاده می‌شود. برای مدل صرفاً کادر، این گزینه امکان خواندن متن را فراهم می‌کند. `CharacterMaxFps` نرخ اجرای OCR مستقل را به‌ازای هر مسیر ردیابی محدود می‌کند. صفر یعنی اجرای OCR در هر نوبت تشخیصِ نیازمند خواندن. منبع متن در `RecognitionSource` ثبت می‌شود.
+
+گزینهٔ «OCR تکمیلی» (`SupplementaryOcr`) به‌صورت پیش‌فرض روشن است، از جمله هنگام بارگذاری تنظیمات قدیمی که این فیلد را ندارند. آستانه و محل تنظیم آن به روش اجرای پردازش بستگی دارد.
+
+| روش اجرا | محل تنظیم گزینه و آستانه |
+| --- | --- |
+| مستقیم (`Inline`) | در پردازش پلاکِ ROI، `Options.SupplementaryOcr` و `Options.CharacterConfidence` را تنظیم کنید. این قاعده برای خواندن نویسه‌ها با مدل ترکیبی هم کاربرد دارد. |
+| صف‌دار (`TrackAndQueue`) | در تعریف تشخیص پلاکِ انتخاب‌شده برای همان دوربین، `RecognitionDefinitions[].SupplementaryOcr` و `Confidence` را تنظیم کنید. آستانهٔ کادر همچنان از وظیفهٔ ROI خوانده می‌شود. |
+
+خوانش کامل و معتبر با همهٔ نویسه‌ها در آستانه یا بالاتر فوراً پذیرفته می‌شود. متن ناقص یا دارای یک یا دو نویسهٔ زیر آستانه می‌تواند با فریم تازهٔ همان مسیر تکمیل شود. برای متن ترکیبی هر جایگاه باید در دست‌کم یک فریم امتیاز کافی داشته باشد و ترتیب نویسه‌ها تنها یک متن معتبر بسازد. خوانش کامل با سه نویسهٔ ضعیف یا بیشتر در ترکیب چندفریمی شرکت نمی‌کند. اگر فقط یک فریم در دسترس بماند، متن کامل و معتبر با میانگین امتیاز نویسه‌ها سنجیده می‌شود. مهلت تصمیم مستقیم سه ثانیه پس از آخرین خوانش تازهٔ در انتظار است. در حالت صف‌دار، `MaxSampleAgeMs` و `MaxAttemptsPerTrack` همان دوربین مهلت و سقف تلاش را تعیین می‌کنند. با خاموش‌کردن گزینه، خوانش‌ها مستقل ارزیابی می‌شوند. [مدل‌ها، پیش‌پردازش و قواعد ترکیب شواهد](../HshDetectionEngin.Plate/README.md)
+
+ثبت تاریخچهٔ «تشخیص نادرست» از تنظیمات سرویس کنترل می‌شود. در `config/service-settings.json`، مقدار پیش‌فرض `Runtime.RecordRejectedPlates` روشن و `Runtime.RejectedPlateMinimumBoxConfidence` برابر `0.80` است. برای ثبت، امتیاز کادر باید به هر دو آستانهٔ کادرِ وظیفه و حداقل ثبت برسد و علت نهایی خوانش تازه `IncompleteText` یا `LowRecognitionConfidence` باشد. این دو تنظیم روی انتخاب متن OCR اثری ندارند.
 
 ## Identity database
 
@@ -40,7 +51,7 @@
 | هویت و اتصال | `Id`، `Name`، `SourceUrl`، `Transport`، `ReconnectDelaySec` | در Windows و سرویس، RTSP مستقیماً با FFmpeg کم‌تأخیر و یک thread decoder دریافت می‌شود. TCP/UDP قابل انتخاب است و source عددی Webcam/DShow است. |
 | دریافت فریم | newest-frame | source همیشه فقط جدیدترین فریم را نگه می‌دارد و فریم منتظر قبلی را آزاد می‌کند. بافر تکمیل تشخیص Face/Plate ظرفیت و سقف حافظهٔ جداگانه دارد. |
 | مسیرهای پردازش | `Rois[].Processing[]`، `Rois[].ProcessingMode`، `PlateEnabled`، `FaceEnabled`، `ProcessingSchemaVersion` | ROIهای فعال یک دوربین موازی اجرا می‌شوند. `ProcessingMode` برای taskهای داخل همان ROI مقدار `Sequential` یا `Parallel` دارد؛ مقدار پیش‌فرض `Sequential` است. فقط ROIهایی که زیرمجموعهٔ Processing فعال دارند تحلیل می‌شوند؛ Booleanها برای سازگاری و خلاصهٔ فعال‌بودن نگه داشته می‌شوند. `CameraSettings.Processing` فقط legacy است. |
-| Plate | `Options: PlateProcessingOptions` به‌همراه `MaxFps` و `Threads` | شامل `ModelFile`، `InputSize`، `Preprocessing`، `Confidence`، `NmsIoU`، `CharacterRecognitionEnabled`، `CharacterModelFile`، `CharacterConfidence`، `CharacterMaxFps`، `TrackMaxMisses` و `EventCooldownSeconds` است. `ModelFile` مدل کادر یا مدل ترکیبی کادر و حروف است و `CharacterModelFile` فقط OCR روی crop هر کادر است؛ دو ComboBox مستقل‌اند و انتخاب OCR مدل detector یا Input Size آن را تغییر نمی‌دهد. OCRها با manifest هم‌نام `.ocr.json` به catalog معرفی می‌شوند و خروجی decoderها به قرارداد مشترک `PlateOcrResult` تبدیل می‌شود. در UI مدل‌ها از catalog سرویس انتخاب می‌شوند، نه text input. پس از انتخاب detector، ComboBox سایز از `inputSizes` همان مدل پر می‌شود؛ OCR روی اندازهٔ اعلام‌شده در manifest و decoder خودش کار می‌کند. `Preprocessing` تنظیم ورودی detector نیست: detector همیشه letterbox، تبدیل BGR به RGB، چیدمان CHW و نرمال‌سازی `/255` را خودش انجام می‌دهد؛ این فیلد فقط در مسیر قدیمی استخراج character از خروجی detector، وقتی `CharacterRecognitionEnabled=false` است، کاربرد دارد. در مسیر OCR مستقل، crop خام پلاک مستقیماً به OCR داده می‌شود. مقدار پیش‌فرض `CharacterRecognitionEnabled` برابر `false` است. `ModelFile` و `CharacterModelFile` نام منطقی هستند؛ runtime فقط package هم‌نام `.hshmodel` را از مسیرهای مجاز پیدا می‌کند و ONNX خام را نمی‌پذیرد. |
+| Plate | `Options: PlateProcessingOptions` به‌همراه `MaxFps` و `Threads` | مدل کادر (`ModelFile`)، اندازهٔ ورودی (`InputSize`)، `Preprocessing`، `Confidence`، `NmsIoU`، تنظیمات OCR مستقیمِ بالا، `TrackMaxMisses` و `EventCooldownSeconds`. مدل کادر و مدل OCR از فهرست مدل‌های مربوط به خود انتخاب می‌شوند. اندازه‌های قابل انتخاب کادر از `inputSizes` همان مدل می‌آیند. OCR طبق قرارداد دیکودر و manifest هم‌نام `.ocr.json` برش پلاک را آماده می‌کند. `Preprocessing` فقط در مسیر خواندن نویسه‌ها با مدل ترکیبی و OCR مستقل خاموش کاربرد دارد. مدل کادر بسته به قراردادش از حاشیه‌گذاری یا تغییر اندازهٔ مستقیم استفاده می‌کند. نام مدل‌ها منطقی است و در زمان اجرا به بستهٔ هم‌نام `.hshmodel` تبدیل می‌شود. |
 | Face | `Options: FaceProcessingOptions` به‌همراه `MaxFps` و `Threads` | شامل مدل YuNet، preprocessing، confidence، recognition، NMS، TopK، tracking، record confidence و cooldown است و در UI در گروه‌های جداگانهٔ Face detection، Face identification و Tracking/recording نمایش داده می‌شود. `FacePreprocessing` در مدل typed با نام `Preprocessing` نگه‌داری می‌شود. Face به‌صورت pipeline ساخته می‌شود؛ هنگام فعال‌بودن SFace مقدار `None` توصیه می‌شود. SFace به‌صورت مستقل landmark alignment و ورودی `112×112` خود را دارد. `Threads` در تنظیمات همان آیتم پردازش ذخیره می‌شود و به `IntraOpNumThreads` sessionهای ONNX Runtime وصل می‌شود؛ `MaxFps` فقط سقف همان آیتم Face است. مدل‌ها ابتدا از `Models/Face`، سپس `Models` و در نهایت مسیر قدیمی `Modules/Face/Models` خوانده می‌شوند؛ در Debug، `HshDetectionEngin.Face/Models` نیز fallback است. |
 | Palm | `Options: PalmProcessingOptions` به‌همراه `MaxFps` و `Threads` | شامل detector model، input size، detection confidence، NMS، حداکثر دست، recognition model، recognition input size، known threshold، unknown threshold، tracking و cooldown است و در UI در بخش‌های Palm detection، Palm identification و Palm tracking/recording نمایش داده می‌شود. `DetectorKind` از نام مدل انتخابی به‌صورت خودکار تعیین می‌شود و ComboBox جداگانه ندارد؛ BlazePalm ورودی 192 و RTMDet ورودی 320 دارد. runtime فقط packageهای `.hshmodel` را از `Models/Palm` و مسیرهای Debug مجاز می‌خواند و ONNX خام را رد می‌کند. Palm شناخته‌شده با نام شخص و Palm ناشناس با رکورد `Unknown Palm #NNNN` در دیتابیس مرکزی نگه‌داری می‌شود؛ حتی در حالت detector-only، crop ناشناس ثبت می‌شود تا از فرم Windows به شخص اختصاص یابد. |
 | Identity | `identity-database.db` با جدول‌های `People`، `PersonPlates`، `FaceSamples` و `PalmSamples` | هر شخص یک `PersonId` مشترک دارد و می‌تواند چند پلاک، نمونهٔ چهره و نمونهٔ کف دست داشته باشد. فرم Windows با عنوان `Identity database` مدیریت اشخاص، پلاک‌ها، نمونه‌های Face و Palm و حذف/rename آن‌ها را انجام می‌دهد. |
@@ -114,7 +125,7 @@ metadata خروجی شامل `MotionState` (`Unknown`، `Stationary` یا `Movin
 
 ## طرح تنظیمات Tracking و بافر تکمیل تشخیص
 
-**وضعیت: در schema، runtime و UI برنامهٔ Windows پیاده‌سازی شده است؛ API/UI وب هنوز این حالت را پشتیبانی نمی‌کند.** رفتار و معیار پذیرش در [معماری حالت سوم](ARCHITECTURE.md) تعریف شده است. در Windows از تنظیمات دوربین، زبانهٔ General، بخش Camera recognitions تعریف تشخیص اضافه کنید؛ سپس در Processing، برای task چهره/پلاک روش Tracking and camera buffer و مقصد هم‌نوع را انتخاب کنید.
+در برنامهٔ Windows، در تنظیمات دوربین، زبانهٔ General و بخش Camera recognitions یک تعریف تشخیص بسازید. سپس در Processing برای وظیفهٔ چهره یا پلاک، روش Tracking and camera buffer و یک مقصد هم‌نوع را انتخاب کنید. در رابط وب سرویس، گزینهٔ OCR تکمیلی برای پردازش مستقیم در تنظیمات وظیفهٔ پلاک و برای مقصدهای صف‌دار از پیش تعریف‌شده در تنظیمات عمومی همان دوربین قابل تغییر است. [معماری پردازش](ARCHITECTURE.md)
 
 انتخاب مسیر در سطح task با `Rois[].Processing[].ExecutionMode` انجام می‌شود: `Inline` برای رفتار مستقیم و `TrackAndQueue` برای localization/tracking و تکمیل ناهمزمان. نبودن این فیلد در فایل قدیمی معادل `Inline` است. `Rois[].ProcessingMode` همچنان فقط `Sequential/Parallel` است و تغییر معنا نمی‌دهد. `TrackAndQueue` فعلاً فقط برای Face و Plate قابل انتخاب است؛ task وابسته به خروجی recognition مرحلهٔ قبل باید Inline بماند.
 
@@ -126,7 +137,8 @@ metadata خروجی شامل `MotionState` (`Unknown`، `Stationary` یا `Movin
 | `Kind` | نوع نمونهٔ قابل قبول، فعلاً Face یا Plate |
 | `Revision` | نسخهٔ تعریف؛ از ۱ شروع می‌شود و در ویرایش UI افزایش می‌یابد |
 | `ModelFile` | نام منطقی مدل SFace یا OCR؛ فقط package معتبر بارگذاری می‌شود |
-| `Confidence` | Face: حداقل similarity هویت نام‌دار؛ Plate: حداقل confidence خروجی OCR؛ فرمت معتبر ایرانی نیز لازم است |
+| `Confidence` | برای Face، حداقل شباهت هویت نام‌دار. برای Plate، آستانهٔ OCR با قواعد گزینهٔ تکمیلی و قالب تعریف‌شده برای الفبای مدل |
+| `SupplementaryOcr` | گزینهٔ OCR تکمیلی همان مقصد پلاک. مقدار پیش‌فرض `true` |
 | `UnknownMatchThreshold` | آستانهٔ تطبیق با اشخاص ناشناس Face؛ برای Plate مصرف نمی‌شود |
 | `Threads` | تعداد threadهای IntraOp recognizer؛ مستقل از detector ROI |
 
@@ -150,7 +162,7 @@ metadata خروجی شامل `MotionState` (`Unknown`، `Stationary` یا `Movin
 
 نسخهٔ Windows برای هر دوربین دقیقاً یک Completion Worker دارد؛ بین نوع‌ها round-robin و داخل هر نوع صف با جایگزینی بدون تغییر نوبت اجرا می‌شود. تعداد worker تنظیم‌پذیر نیست. پیش‌فرض‌ها: Face برابر ۳۲ و Plate برابر ۶۴ نمونهٔ منتظر، برای هر نوع ۱۲۸ MiB حافظه، TTL برابر ۵۰۰۰ms، حداقل یک مشاهده، فاصلهٔ enqueue برابر ۲۵۰ms، retry برابر ۵۰۰ms، سقف ۵ تلاش و refresh صفر. بودجهٔ کل پیش‌فرض ۲۵۶ MiB است و UI پس از ویرایش سهم‌ها آن را برابر مجموع سهم‌های حافظه تنظیم می‌کند. این‌ها پیش‌فرض اجرایی‌اند، نه نتیجهٔ benchmark دوربین واقعی. cache و bookkeeping trackهای بدون مشاهده پس از حداقل ۶۰ ثانیه یا دو برابر TTL پاک می‌شوند و تعداد کلیدها نیز محدود است؛ track فعال با هر مشاهده تازه می‌ماند.
 
-آستانهٔ detector از Options task ROI و آستانه‌های OCR، recognition و unknown از تعریف تشخیص مقصد خوانده می‌شوند و با confidence واحد جایگزین نمی‌شوند. TrackAndQueue پلاک به تعریف دارای OCR مستقل و Face به تعریف دارای مدل recognition معتبر نیاز دارد؛ مقصد ناموجود/غیرفعال، نوع ناسازگار یا نبود سهم بافر برای نوع فعال پیش از start خطای روشن می‌دهد. ویرایش دوربین با stop/rebuild/start، cache و کارهای نسخهٔ قدیمی را لغو می‌کند. روی tile دوربین دکمهٔ «وضعیت بافر نمونه‌ها» جزئیات مستقل نوع‌ها و نمونه‌های منتظر/در حال پردازش را باز می‌کند. پشتیبانی همین تنظیمات در UI وب ادامهٔ توسعه است.
+آستانهٔ کادر از Options وظیفهٔ ROI و آستانه‌های OCR، شناسایی چهره و تطبیق ناشناس از تعریف تشخیص مقصد خوانده می‌شوند. TrackAndQueue پلاک به تعریف دارای OCR مستقل و Face به تعریف دارای مدل شناسایی معتبر نیاز دارد. مقصد ناموجود یا غیرفعال، نوع ناسازگار یا نبود سهم بافر برای نوع فعال پیش از شروع خطا می‌دهد. ویرایش دوربین با توقف و ساخت دوبارهٔ پردازش، cache و کارهای نسخهٔ قدیمی را لغو می‌کند. در Windows، دکمهٔ «وضعیت بافر نمونه‌ها» روی کارت دوربین جزئیات نوع‌ها و نمونه‌های منتظر یا در حال پردازش را نشان می‌دهد.
 
 ## چهار سطح cooldown تاریخچه و تحویل
 
@@ -190,7 +202,8 @@ metadata خروجی شامل `MotionState` (`Unknown`، `Stationary` یا `Movin
 | --- | --- |
 | Plate model / input | `best.onnx` / `416` |
 | Plate confidence / NMS / max FPS | `0.35` / `0.45` / `8` |
-| Plate character recognition | خاموش (`CharacterRecognitionEnabled=false`)؛ در صورت فعال‌سازی، OCR برای مدل صرفاً کادر اجرا می‌شود و برای مدل ترکیبی، پشتیبان حروف کم‌اطمینان یا متن ناقص است؛ `CharacterConfidence` روی حروف detector و نتیجهٔ OCR و `CharacterMaxFps` فقط روی OCR اعمال می‌شود |
+| OCR مستقل پلاک در حالت مستقیم | `CharacterRecognitionEnabled=false`، مدل `ocr_crnn.onnx`، آستانهٔ نویسه `CharacterConfidence=0.35` و سقف `CharacterMaxFps=4` برای هر مسیر |
+| OCR تکمیلی پلاک | `SupplementaryOcr=true` در وظیفهٔ مستقیم و در تعریف تشخیص مقصد صف |
 | Face model / input | `face_yunet_2023mar.onnx` / `640` |
 | Face confidence / record threshold | `0.80` / `0.80` |
 | Face preprocessing | `None` |

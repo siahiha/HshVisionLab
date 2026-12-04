@@ -22,6 +22,13 @@ public sealed class ServiceSettingsStore
         get { lock (_gate) return JsonClone(_service); }
     }
 
+    public (bool Enabled, float MinimumBoxConfidence) RejectedPlateRecording
+    {
+        get { lock (_gate) return (_service.Runtime.RecordRejectedPlates, _service.Runtime.RejectedPlateMinimumBoxConfidence); }
+    }
+
+    public bool RecordRejectedPlates => RejectedPlateRecording.Enabled;
+
     public AppSettings Detection
     {
         get { lock (_gate) return JsonClone(_detection); }
@@ -59,7 +66,7 @@ public sealed class ServiceSettingsStore
                 camera.EnsureProcessingDefaults();
             }
 
-            if (!File.Exists(_paths.ServiceSettingsPath)) SaveServiceUnsafe();
+            if (!File.Exists(_paths.ServiceSettingsPath)) SaveServiceUnsafe(_service);
             if (!File.Exists(_paths.DetectionSettingsPath)) SaveDetectionUnsafe();
         }
     }
@@ -76,7 +83,7 @@ public sealed class ServiceSettingsStore
             _detection = settings;
             _service.Revision++;
             SaveDetectionUnsafe();
-            SaveServiceUnsafe();
+            SaveServiceUnsafe(_service);
         }
     }
 
@@ -106,8 +113,8 @@ public sealed class ServiceSettingsStore
             settings.Invocations ??= [];
             NormalizeTriggers(settings.Triggers);
             NormalizeInvocations(settings.Invocations);
+            SaveServiceUnsafe(settings);
             _service = settings;
-            SaveServiceUnsafe();
         }
     }
 
@@ -126,9 +133,9 @@ public sealed class ServiceSettingsStore
         WriteAtomic(_paths.DetectionSettingsPath, JsonSerializer.Serialize(_detection, ServiceJson.Options));
     }
 
-    private void SaveServiceUnsafe()
+    private void SaveServiceUnsafe(ServiceSettingsDocument settings)
     {
-        WriteAtomic(_paths.ServiceSettingsPath, JsonSerializer.Serialize(_service, ServiceJson.Options));
+        WriteAtomic(_paths.ServiceSettingsPath, JsonSerializer.Serialize(settings, ServiceJson.Options));
     }
 
     private static T LoadFile<T>(string path, T fallback)

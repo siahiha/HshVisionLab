@@ -5,9 +5,17 @@ import ts from 'typescript'
 
 const source = await readFile(new URL('../src/historyDeletion.ts', import.meta.url), 'utf8')
 const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } })
-const { HistoryDeletionSession, deletionFailureMessage } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const { HistoryDeletionSession, deletionFailureMessage, rejectedPlateDateRange } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 const state = (name, count = 0) => ({ id: 'operation', state: name, totalCount: 1000, processedCount: count, deletedCount: count, isFinished: ['Completed', 'Cancelled', 'Failed'].includes(name) })
 const noDelay = async () => {}
+
+test('rejected archive calendar days cover local midnight through the last .NET tick of the end date', () => {
+  const selection = rejectedPlateDateRange('2026-03-10', '2026-03-11')
+  assert.equal(selection.fromUtc, new Date(2026, 2, 10).toISOString())
+  assert.equal(selection.toUtc, new Date(2026, 2, 11, 23, 59, 59, 999).toISOString().replace('999Z', '9999999Z'))
+  assert.equal(rejectedPlateDateRange('', ''), undefined)
+  assert.equal(rejectedPlateDateRange('2026-03-12', '2026-03-11'), undefined)
+})
 
 test('operation identity works on LAN HTTP without crypto.randomUUID', async (t) => {
   t.mock.method(crypto, 'randomUUID', () => { throw new Error('unavailable on HTTP') })

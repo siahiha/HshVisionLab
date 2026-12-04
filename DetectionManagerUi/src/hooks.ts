@@ -1,11 +1,11 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { HubConnectionBuilder, LogLevel } from '@microsoft/signalr'
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { HttpTransportType, HubConnectionBuilder, LogLevel } from '@microsoft/signalr'
 import { useEffect, useRef, useState } from 'react'
-import { api, serviceUrl } from './api'
-import type { EventDeletionRequest, EventDeletionStatus } from './api'
+import { api, ApiError, serviceApiKeyHeaders, serviceUrl } from './api'
+import type { EventDeletionStatus } from './api'
 import { HistoryDeletionSession } from './historyDeletion'
 import type { CameraSettings, DetectionEvent, InvocationDefinition, TriggerDefinition } from './types'
-import { mergeDetectionEvents, reconcileDetectionEvents, updateDetectionPanelFeeds, refreshHistoryAfterDeletion } from './detectionFeed'
+import { detectionPanelQuery, mergeDetectionEvents, reconcileDetectionEvents, updateDetectionPanelFeeds, updateRejectedPlateFeeds, removeDeletedRejectedPlate, refreshRejectedPlateArchive, refreshHistoryAfterDeletion, updateHistoryArtifacts, withHistoryArtifacts, type HistoryArtifacts } from './detectionFeed'
 export const keys = { status: ['status'], cameras: ['cameras'], settings: ['settings'], capabilities: ['capabilities'], models: ['models'], people: ['people'], triggers: ['triggers'], invocations: ['invocations'], invocationLogs: ['invocation-logs'], events: ['events'] }
 export function useServiceStatus() { return useQuery({ queryKey: keys.status, queryFn: api.status, refetchInterval: 5000 }) }
 export function useCameras() { return useQuery({ queryKey: keys.cameras, queryFn: api.cameras, refetchInterval: 5000 }) }
@@ -22,38 +22,65 @@ export function usePalmPeopleSummary() { return useQuery({ queryKey: ['palm-peop
 export function usePersonSamples(id?: string) { return useQuery({ queryKey: ['samples', id], queryFn: () => api.samples(id!), enabled: Boolean(id) }) }
 export function usePersonPalmSamples(id?: string) { return useQuery({ queryKey: ['palm-samples', id], queryFn: () => api.palmSamples(id!), enabled: Boolean(id) }) }
 export function usePersonPlates(id?: string) { return useQuery({ queryKey: ['person-plates', id], queryFn: () => api.personPlates(id!), enabled: Boolean(id) }) }
-export function useEvents(query = '', limit = 200) {
+export function useEvents(query = '', limit = 200, beforeSequence?: number) {
   const client = useQueryClient()
-  const queryKey = [...keys.events, query, limit]
-  return useQuery({ queryKey, queryFn: async () => {
+  const rejected = query === detectionPanelQuery('rejected')
+  const queryKey = rejected ? ['rejected-plates', limit, beforeSequence] : [...keys.events, query, limit]
+  return useQuery({ queryKey, queryFn: async ({ signal }) => {
     // The public dashboard/history views always consume the canonical event
     // stream. Client trigger subscriptions must not hide other cameras from
     // these views.
     const atRequestStart = client.getQueryData<DetectionEvent[]>(queryKey) ?? []
-    const batch = await api.events(query, undefined, limit)
+    const batch = rejected ? await api.rejectedPlates(limit, beforeSequence, signal)
+      : (await api.events(query, undefined, limit)).map(item => withHistoryArtifacts(client, item))
     return reconcileDetectionEvents(atRequestStart, client.getQueryData<DetectionEvent[]>(queryKey) ?? [], batch, limit,
       new URLSearchParams(query).get('recordKind') ?? undefined)
   }, refetchInterval: 5000 })
 }
+export function useRejectedPlate(id?: string) {
+  const client = useQueryClient()
+  const queryKey = ['rejected-plate', id]
+  return useQuery({ queryKey, enabled: Boolean(id), refetchInterval: 5000,
+    retry: (count, error) => !(error instanceof ApiError && error.status === 404) && count < 2,
+    queryFn: async ({ signal }) => {
+      const item = await api.rejectedPlate(id!, signal)
+      const current = client.getQueryData<DetectionEvent>(queryKey)
+      return mergeDetectionEvents(current ? [current] : [], [item], 1, 'RejectedPlate')[0]
+    },
+  })
+}
+export function useDeleteRejectedPlate() {
+  const client = useQueryClient()
+  return useMutation({ mutationFn: api.deleteRejectedPlate, onSuccess: (_, id) => removeDeletedRejectedPlate(client, id) })
+}
 export function useEvent(id?: string) {
+  const client = useQueryClient()
   return useQuery({
     queryKey: ['event', id],
-    queryFn: () => api.event(id!),
+    queryFn: async () => withHistoryArtifacts(client, await api.event(id!)),
     enabled: Boolean(id),
     staleTime: 30_000,
   })
 }
 export function useDeleteEvents() {
+  return useDeletionOperation(api.startEventDeletion, refreshHistoryAfterDeletion)
+}
+export function useDeleteRejectedPlateArchive() {
+  return useDeletionOperation(api.startRejectedPlateDeletion, refreshRejectedPlateArchive)
+}
+function useDeletionOperation<Selection>(start: (selection: Selection, id: string) => Promise<EventDeletionStatus>,
+  refresh: (client: QueryClient, status: EventDeletionStatus, selection: Selection) => Promise<void>) {
   const client = useQueryClient()
-  const session = useRef<HistoryDeletionSession>()
+  const session = useRef<HistoryDeletionSession<Selection>>()
   const [progress, setProgress] = useState<EventDeletionStatus>()
   const [connectionLost, setConnectionLost] = useState(false)
   const mutation = useMutation({
-    mutationFn: (selection: EventDeletionRequest) => {
-      session.current = new HistoryDeletionSession(api, (status, lost) => { setProgress(status); setConnectionLost(lost) })
+    mutationFn: (selection: Selection) => {
+      session.current = new HistoryDeletionSession({ startEventDeletion: start, eventDeletion: api.eventDeletion, cancelEventDeletion: api.cancelEventDeletion },
+        (status, lost) => { setProgress(status); setConnectionLost(lost) })
       return session.current.run(selection)
     },
-    onSuccess: () => refreshHistoryAfterDeletion(client),
+    onSuccess: (status, selection) => refresh(client, status, selection),
   })
   return { ...mutation, progress, connectionLost, cancel: () => session.current?.cancel(), closeProgress: () => setProgress(undefined) }
 }
@@ -68,21 +95,54 @@ export function useDetectionStream() {
     const key = 'hsh-detection-last-sequence'
     let last = Number(sessionStorage.getItem(key) ?? '0') || 0
     let pending: DetectionEvent[] = []
+    let pendingRejected: DetectionEvent[] = []
+    let pendingArtifacts: HistoryArtifacts[] = []
+    let replaying = true
     let flushTimer: number | undefined
-    const connection = new HubConnectionBuilder().withUrl(serviceUrl('/hubs/detections')).withAutomaticReconnect([0, 2000, 5000, 15000]).configureLogging(LogLevel.Warning).build()
+    // Browser WebSocket and EventSource connections cannot send the service's
+    // API key header. Long polling keeps authenticated live updates off URLs.
+    const headers = serviceApiKeyHeaders()
+    const connection = new HubConnectionBuilder()
+      .withUrl(serviceUrl('/hubs/detections'), headers ? { headers, transport: HttpTransportType.LongPolling } : {})
+      .withAutomaticReconnect([0, 2000, 5000, 15000]).configureLogging(LogLevel.Warning).build()
     const flush = () => {
       flushTimer = undefined
-      if (stopped || pending.length === 0) return
-      const batch = pending
+      if (stopped) return
+      updateRejectedPlateFeeds(client, pendingRejected)
+      pendingRejected = []
+      updateHistoryArtifacts(client, pendingArtifacts)
+      pendingArtifacts = []
+      if (pending.length === 0) return
+      const batch = pending.map(item => withHistoryArtifacts(client, item))
       pending = []
       client.setQueriesData<DetectionEvent[]>({ queryKey: [...keys.events, '', 200], exact: true }, old => mergeDetectionEvents(old ?? [], batch, 200))
       updateDetectionPanelFeeds(client, batch)
     }
+    const scheduleFlush = () => {
+      // Background tabs throttle timers, and reconnects can replay many rows.
+      if (pending.length + pendingArtifacts.length + pendingRejected.length >= 256) {
+        window.clearTimeout(flushTimer)
+        flush()
+      } else if (flushTimer === undefined) {
+        flushTimer = window.setTimeout(flush, 50)
+      }
+    }
     const apply = (item: DetectionEvent) => {
+      if (!replaying && (item.recordKind === 'Detection' || item.recordKind === 'Scenario')) {
+        const estimatedLatencyMs = performance.timeOrigin + performance.now() - Date.parse(item.occurredAtUtc)
+        if (Number.isFinite(estimatedLatencyMs)) {
+          performance.clearMarks('detection-history-receipt')
+          performance.mark('detection-history-receipt', { detail: { estimatedLatencyMs } })
+        }
+      }
       last = Math.max(last, item.sequence)
       sessionStorage.setItem(key, String(last))
       pending.push(item)
-      if (flushTimer === undefined) flushTimer = window.setTimeout(flush, 50)
+      scheduleFlush()
+    }
+    const applyArtifacts = (update: HistoryArtifacts) => {
+      pendingArtifacts.push(update)
+      scheduleFlush()
     }
     const subscribe = () => connection.invoke('SubscribeHistory', last).catch(() => undefined)
     const resync = async () => {
@@ -97,9 +157,25 @@ export function useDetectionStream() {
       if (!stopped) await subscribe()
     }
     connection.on('history', apply)
-    connection.on('cursorExpired', () => { void client.invalidateQueries({ queryKey: keys.events }); void resync() })
-    connection.on('replayStarted', () => undefined)
-    connection.on('replayCompleted', (message: { lastSequence?: number }) => { if (message?.lastSequence) { last = Math.max(last, message.lastSequence); sessionStorage.setItem(key, String(last)) } })
+    connection.on('historyArtifacts', applyArtifacts)
+    const applyRejected = (item: DetectionEvent) => {
+      if (item.recordKind !== 'RejectedPlate') return
+      pendingRejected.push(item)
+      scheduleFlush()
+    }
+    connection.on('rejectedPlate', applyRejected)
+    const refreshHistory = () => {
+      void client.invalidateQueries({ queryKey: keys.events })
+      void client.invalidateQueries({ queryKey: ['event'] })
+      void client.invalidateQueries({ queryKey: ['rejected-plates'] })
+      void client.invalidateQueries({ queryKey: ['rejected-plate'] })
+    }
+    connection.on('cursorExpired', () => { refreshHistory(); void resync() })
+    connection.on('replayStarted', () => { replaying = true })
+    connection.on('replayCompleted', (message: { lastSequence?: number }) => {
+      replaying = false
+      if (message?.lastSequence) { last = Math.max(last, message.lastSequence); sessionStorage.setItem(key, String(last)) }
+    })
     const connect = async () => {
       try {
         await connection.start()
@@ -115,11 +191,15 @@ export function useDetectionStream() {
           } catch { /* subscribe from zero is the safe fallback */ }
         }
         await subscribe()
+        // A detail loaded before subscription may have missed an image update.
+        if (!stopped) void client.invalidateQueries({ queryKey: ['event'] })
       } catch { /* polling remains the safe fallback */ }
     }
-    connection.onreconnected(() => { void subscribe() })
+    // Image completions reuse the sequence, so cursor replay alone cannot
+    // recover a completion published while this browser was offline.
+    connection.onreconnected(async () => { await subscribe(); if (!stopped) refreshHistory() })
     void connect()
-    return () => { stopped = true; if (flushTimer !== undefined) window.clearTimeout(flushTimer); pending = []; connection.off('history', apply); void connection.stop() }
+    return () => { stopped = true; if (flushTimer !== undefined) window.clearTimeout(flushTimer); pending = []; pendingArtifacts = []; pendingRejected = []; connection.off('history', apply); connection.off('historyArtifacts', applyArtifacts); connection.off('rejectedPlate', applyRejected); void connection.stop() }
   })
 }
 function useEffectOnce(effect: () => void | (() => void)) { useEffect(effect, []) }

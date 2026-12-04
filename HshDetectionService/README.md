@@ -33,6 +33,7 @@ data root سرویس برابر پوشهٔ اجرای `HshDetectionService.exe` 
 - `database\identity-database.db`: دیتابیس مرکزی SQLite اشخاص، پلاک‌ها، نمونه‌های Face و نمونه‌های Palm
 - `database\events.db`: event log ترتیبی برای replay
 - `media\event-artifacts`: فریم، ROI، crop تشخیص و aligned face
+- `media\rejected-plate-artifacts` برای فریم اصلی و برش پلاکِ خوانش‌های ردشده. جزئیات هر مورد در جدول `RejectedPlateDetections` در `events.db` ذخیره می‌شود.
 
 ## APIهای اصلی
 
@@ -195,9 +196,6 @@ gateway در دسترس‌اند.
 پس از publish self-contained یا framework-dependent، فایل خروجی را در مسیر deployment قرار دهید و با `sc.exe create` یا ابزار نصب سازمانی ثبت کنید. اجرای سرویس باید با حسابی انجام شود که به streamهای RTSP، مدل‌ها، license و data root دسترسی داشته باشد.
 ### استقلال مدل‌های Plate
 
-در event، تشخیص کادر و OCR دو مرحلهٔ مستقل هستند. `ModelFile` فقط مدل تشخیص
-کادر را تعیین می‌کند و `CharacterModelFile` مدل OCR را روی crop هر کادر تعیین
-می‌کند. مدل‌های OCR از طریق manifest هم‌نام `.ocr.json` و decoderهای ثبت‌شده
-در catalog سرویس شناسایی می‌شوند؛ خروجی CRNN، CNN و YOLO character به قرارداد
-استاندارد مشترک تبدیل می‌شود و characterها با confidence و bounds قابل ارائه
-هستند.
+`ModelFile` مدل کادر و `CharacterModelFile` مدل OCR مستقل را تعیین می‌کند. اگر مدل ترکیبی متن معتبر و مطمئن تولید کند، همان متن استفاده می‌شود. در مدل‌های صرفاً کادر یا هنگام ناکافی بودن متن مدل ترکیبی، OCR فعال برش پلاک را می‌خواند. سرویس در مسیر مستقیم می‌تواند شواهد نویسه‌های همان خودرو را در چند فریم تکمیل کند. [مدل‌های پشتیبانی‌شده و قواعد پذیرش متن](../HshDetectionEngin.Plate/README.md)
+
+بخش «تشخیص نادرست» پنل وب، بایگانی مستقل خوانش‌های واجد شرایط را از `/api/v1/rejected-plates` می‌خواند. ثبت آن با `runtime.recordRejectedPlates` و حداقل امتیاز کادر با `runtime.rejectedPlateMinimumBoxConfidence` کنترل می‌شود. [تنظیمات ذخیره‌سازی](../docs/service/05-CONFIGURATION-DATA.md) و [مسیرهای API](../docs/service/04-API.md)

@@ -111,6 +111,8 @@ internal static class UiLocalization
         ["Enter a name and select a recognition model."] = "نام را وارد و مدل تشخیص را انتخاب کنید.",
         ["Retry delay must be shorter than maximum sample age."] = "فاصلهٔ تلاش مجدد باید از حداکثر عمر نمونه کمتر باشد.",
         ["Recognition model is not available."] = "مدل تشخیص در دسترس نیست.",
+        ["Plate OCR"] = "خواندن پلاک",
+        ["Supplementary OCR"] = "OCR تکمیلی",
         ["Sample buffers"] = "وضعیت بافر نمونه‌ها",
         ["Track"] = "ردگیری",
         ["Sample age (ms)"] = "عمر نمونه (میلی‌ثانیه)",

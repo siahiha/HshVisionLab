@@ -80,6 +80,9 @@ public class CameraRuntime : IDisposable
     public event Action<CameraRuntime, HistoryItem>? PlateDetected;
     public event Action<CameraRuntime, AnalysisHistoryItem>? AnalysisDetected;
     public event Action<CameraRuntime, IReadOnlyList<AnalysisDetection>>? PipelineResultsReady;
+    public event Action<CameraRuntime, IReadOnlyList<AnalysisDetection>, Mat, DateTime, long>? FrameResultsReady;
+    /// <summary>The source frame is borrowed until this callback returns. Time and sequence belong to that frame.</summary>
+    public event Action<CameraRuntime, IReadOnlyList<AnalysisDetection>, Mat, DateTime, long>? RejectedPlateResultsReady;
     public event Action<CameraRuntime, string, bool>? StatusChanged;
     public event Action<CameraRuntime>? StatsChanged;
 
@@ -552,11 +555,22 @@ public class CameraRuntime : IDisposable
 
     private void ProcessLoop(CancellationToken ct)
     {
+        using var plateReads = new InlinePlateReadBuffer();
+        string readSession = TrackingSessionId;
         long nextDetectionTicks = 0, nextMotionTicks = 0;
         long motionIntervalTicks = Math.Max(1, Stopwatch.Frequency / Math.Max(1, Settings.MotionFps));
         while (!ct.IsCancellationRequested)
         {
-            if (!FrameSource.TryDequeueFrame(out var frame, 500, ct)) continue;
+            if (readSession != TrackingSessionId)
+            {
+                plateReads.Dispose();
+                readSession = TrackingSessionId;
+            }
+            if (!FrameSource.TryDequeueFrame(out var frame, 500, ct))
+            {
+                plateReads.Flush(Environment.TickCount64, PublishDeferredPlate);
+                continue;
+            }
             try
             {
                 // Resolution belongs to the captured frame, not only to an inference pass.
@@ -606,12 +620,14 @@ public class CameraRuntime : IDisposable
                         var trackedDetections = execution.Detections.Where(IsTrackPending).ToArray();
                         if (trackedDetections.Length > 0) _completionWorker?.Offer(rawFrame, trackedDetections, stamp.ReceivedAtUtc, stamp.Sequence, stamp.CompletionGeneration);
                         // Color and direction are optional attributes, never acceptance criteria.
-                        var completedInline = execution.Detections.Where(d => !IsTrackPending(d)).ToArray();
+                        long readTime = Environment.TickCount64;
+                        var completedInline = execution.Detections.Where(d => !IsTrackPending(d) &&
+                            plateReads.CanPublish(d, rawFrame, stamp.ReceivedAtUtc, stamp.Sequence, readTime)).ToArray();
                         if (_completionWorker is not null)
                             for (int i = 0; i < execution.Detections.Count; i++)
                                 if (IsTrackPending(execution.Detections[i])) execution.Detections[i] = _completionWorker.Display(execution.Detections[i]);
                         if (execution.Detections.Count > 0)
-                            StoreLatestRawFrame(rawFrame, FrameSource.CapturedFrames);
+                            StoreLatestRawFrame(rawFrame, stamp.Sequence);
                         UpdatePlateOverlays(frame, execution.Detections);
                         UpdateAnalysisOverlays(execution.Detections);
                         UpdateProcessingOverlays(execution);
@@ -621,7 +637,13 @@ public class CameraRuntime : IDisposable
                         {
                             _lastAnalysisDetections = execution.Detections.ToArray();
                         }
-                        if (completedInline.Length > 0) PipelineResultsReady?.Invoke(this, completedInline);
+                        if (completedInline.Length > 0)
+                        {
+                            PipelineResultsReady?.Invoke(this, completedInline);
+                            FrameResultsReady?.Invoke(this, completedInline, rawFrame, stamp.ReceivedAtUtc, stamp.Sequence);
+                            if (capturedStamp is not null)
+                                PublishRejectedPlateResults(completedInline, rawFrame, capturedStamp.ReceivedAtUtc, capturedStamp.Sequence);
+                        }
                         Interlocked.Increment(ref _processed);
                         _fps = _processed / Math.Max(0.001, _stats.Elapsed.TotalSeconds);
                         StatsChanged?.Invoke(this);
@@ -631,7 +653,26 @@ public class CameraRuntime : IDisposable
             }
             catch (Exception ex) { StatusChanged?.Invoke(this, ex.Message, true); }
             finally { frame.Dispose(); }
+            plateReads.Flush(Environment.TickCount64, PublishDeferredPlate);
         }
+        plateReads.Flush(long.MaxValue, PublishDeferredPlate);
+    }
+
+    private void PublishDeferredPlate(AnalysisDetection detection, Mat frame, DateTime observedAt, long sequence)
+    {
+        try
+        {
+            AnalysisDetection[] results = [detection];
+            if (IsAcceptedPlate(detection))
+            {
+                using Bitmap raw = frame.ToBitmap();
+                PublishPlateHistory(frame, results, observedAt, raw);
+                FrameResultsReady?.Invoke(this, results, frame, observedAt, sequence);
+            }
+            else PublishRejectedPlateResults(results, frame, observedAt, sequence);
+            PipelineResultsReady?.Invoke(this, results);
+        }
+        catch (Exception ex) { StatusChanged?.Invoke(this, ex.Message, true); }
     }
 
     private void PreviewLoop(CancellationToken ct)
@@ -765,12 +806,34 @@ public class CameraRuntime : IDisposable
     private static bool IsTrackPending(AnalysisDetection detection) =>
         detection.Metadata?.TryGetValue("TrackPending", out object? value) == true && value is true;
 
+    private void PublishRejectedPlateResults(IReadOnlyList<AnalysisDetection> detections, Mat sourceFrame, DateTime observedAtUtc, long sequence)
+    {
+        var publish = RejectedPlateResultsReady;
+        if (publish is null) return;
+        var rejected = detections.Where(item => IsRejectedPlateForHistory(item, 0f)).ToArray();
+        if (rejected.Length > 0) publish(this, rejected, sourceFrame, observedAtUtc, sequence);
+    }
+
+    public static bool IsRejectedPlateForHistory(AnalysisDetection detection, float minimumBoxConfidence) =>
+        detection.Kind == AnalysisKind.Plate &&
+        detection.Metadata?.GetValueOrDefault("Accepted") is false &&
+        detection.Metadata.GetValueOrDefault("PlateReadAttempted") is true &&
+        detection.Metadata.GetValueOrDefault("RejectionReason") is ("IncompleteText" or "LowRecognitionConfidence") &&
+        detection.Metadata.GetValueOrDefault("Threshold") is float taskThreshold and >= 0f and <= 1f &&
+        detection.Confidence is >= 0f and <= 1f &&
+        detection.Confidence >= Math.Max(taskThreshold, minimumBoxConfidence);
+
     private static bool IsTrackingAwaitingCompletion(AnalysisDetection detection) => IsTrackPending(detection) && IsDetectionAcceptedForOverlay(detection) &&
         !(detection.Metadata?.TryGetValue("TrackingCompleted", out object? value) == true && value is true);
 
     private void PublishCompletedDetection(Mat frame, AnalysisDetection detection, DateTime observedAt, long sequence)
     {
         if (!IsRunning) return;
+        if (detection.Kind == AnalysisKind.Plate && !IsAcceptedPlate(detection))
+        {
+            PublishRejectedPlateResults([detection], frame, observedAt, sequence);
+            return;
+        }
         using Bitmap raw = frame.ToBitmap();
         PublishPlateHistory(frame, [detection], observedAt, raw);
         PublishAnalysisHistory(frame, [detection], observedAt, raw);

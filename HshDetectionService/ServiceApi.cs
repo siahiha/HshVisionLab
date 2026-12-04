@@ -140,9 +140,16 @@ public static class ServiceApi
             try
             {
                 long expectedRevision = request.Revision;
+                bool applyCameraSettings = request.Detection is not null;
                 if (request.Detection is not null) store.SaveDetection(request.Detection, expectedRevision);
-                if (request.Service is not null) store.SaveService(request.Service, request.Detection is null ? expectedRevision : store.Service.Revision);
-                host.ApplyDetectionSettings(store.Detection, store.Service.Runtime.AutoStartCameras);
+                if (request.Service is not null)
+                {
+                    var previous = store.Service;
+                    store.SaveService(request.Service, request.Detection is null ? expectedRevision : previous.Revision);
+                    applyCameraSettings |= previous.Runtime.AutoStartCameras != request.Service.Runtime.AutoStartCameras ||
+                        previous.Runtime.PreviewFps != request.Service.Runtime.PreviewFps;
+                }
+                if (applyCameraSettings) host.ApplyDetectionSettings(store.Detection, store.Service.Runtime.AutoStartCameras);
                 return Results.Ok(new ServiceOperationResult(true, "Settings applied.", store.Service.Revision));
             }
             catch (ConfigurationConflictException ex)
@@ -359,6 +366,7 @@ public static class ServiceApi
 
         MapEventHistory(app);
         MapEventDeletion(app);
+        RejectedPlateApi.Map(app);
         app.MapGet("/api/v1/events/{eventId}", (string eventId, DetectionRuntimeHost host) =>
         {
             DetectionEventEnvelope? item = host.Events.Get(eventId);
@@ -700,10 +708,12 @@ public static class ServiceApi
                 fromUtc is not null ||
                 toUtc is not null ||
                 subscriptionHasFilter;
+            long? notificationWatermark = subscription is null ? null : events.CurrentSequence(readyForNotifications: true);
+            long? beforeReady = notificationWatermark is long watermark && watermark < long.MaxValue ? watermark + 1 : null;
             if (!hasFilter)
                 return Results.Ok((afterSequence is null
-                    ? events.ReadLatest(requestedLimit, recordKind, historyFilter)
-                    : events.ReadAfter(afterSequence.Value, requestedLimit, recordKind: recordKind, filter: historyFilter)).ToArray());
+                    ? events.ReadLatestBefore(beforeReady, requestedLimit, recordKind, historyFilter)
+                    : events.ReadAfter(afterSequence.Value, requestedLimit, notificationWatermark, recordKind: recordKind, filter: historyFilter)).ToArray());
 
             DateTime from = fromUtc?.ToUniversalTime() ?? DateTime.MinValue;
             DateTime to = toUtc?.ToUniversalTime() ?? DateTime.MaxValue;
@@ -712,7 +722,7 @@ public static class ServiceApi
             const int pageSize = 2000;
             if (afterSequence is null)
             {
-                long? beforeSequence = null;
+                long? beforeSequence = beforeReady;
                 while (matched.Count < requestedLimit)
                 {
                     IReadOnlyList<DetectionEventEnvelope> page = events.ReadLatestBefore(beforeSequence, pageSize, recordKind, historyFilter);
@@ -735,7 +745,7 @@ public static class ServiceApi
             long cursor = afterSequence.Value;
             while (matched.Count < requestedLimit)
             {
-                IReadOnlyList<DetectionEventEnvelope> page = events.ReadAfter(cursor, pageSize, recordKind: recordKind, filter: historyFilter);
+                IReadOnlyList<DetectionEventEnvelope> page = events.ReadAfter(cursor, pageSize, notificationWatermark, recordKind: recordKind, filter: historyFilter);
                 if (page.Count == 0) break;
                 cursor = page[^1].Sequence;
                 foreach (DetectionEventEnvelope item in page)
@@ -793,8 +803,8 @@ public static class ServiceApi
             // by the canonical ID. Only dependencies of this record cascade.
             DetectionEventEnvelope? item = events.Get(eventId);
             if (item is null) return Results.NotFound();
-            IReadOnlyList<string> deleted = events.DeleteEvent(item.EventId);
-            artifacts.DeleteEventArtifacts(deleted);
+            var deleted = events.DeleteEventWithArtifacts(item.EventId);
+            foreach (var record in deleted) artifacts.DeleteArtifacts(record);
             return Results.Ok(new { deletedCount = deleted.Count });
         });
     }
@@ -855,6 +865,8 @@ internal static class AppSettingsApiExtensions
             .FirstOrDefault(item => item.Id.Equals(taskId, StringComparison.OrdinalIgnoreCase));
 }
 
+public enum EventAudience { All, History, Artifacts, Notifications, RejectedPlate }
+
 public sealed class DetectionHub : Hub
 {
     public const string LiveGroup = "detection-live";
@@ -903,7 +915,7 @@ public sealed class DetectionHub : Hub
                 return;
             }
 
-            long watermark = _events.CurrentSequence();
+            long watermark = _events.CurrentSequence(readyForNotifications: !history);
             IReadOnlyList<TriggerDefinition> triggers = _settings.Service.Triggers;
             await Clients.Caller.SendAsync("replayStarted", new { requestedAfter = lastSequence, watermark }, Context.ConnectionAborted);
             long cursor = lastSequence;
@@ -926,7 +938,8 @@ public sealed class DetectionHub : Hub
         finally { ReplayGate.Release(); }
     }
 
-    public static async Task PublishAsync(IHubContext<DetectionHub> hub, DetectionEventEnvelope item, CancellationToken cancellationToken, IReadOnlyList<TriggerDefinition>? triggers = null)
+    public static async Task PublishAsync(IHubContext<DetectionHub> hub, DetectionEventEnvelope item, CancellationToken cancellationToken,
+        IReadOnlyList<TriggerDefinition>? triggers = null, EventAudience audience = EventAudience.All, EventStore? releaseForReplay = null)
     {
         await ReplayGate.WaitAsync(cancellationToken);
         try
@@ -935,14 +948,26 @@ public sealed class DetectionHub : Hub
             {
                 if (HistoryConnections.TryGetValue(connectionId, out bool history) && history)
                 {
-                    await hub.Clients.Client(connectionId).SendAsync("history", item, cancellationToken);
+                    if (audience == EventAudience.RejectedPlate)
+                        await hub.Clients.Client(connectionId).SendAsync("rejectedPlate", item, cancellationToken);
+                    else if (audience == EventAudience.Artifacts)
+                        await hub.Clients.Client(connectionId).SendAsync("historyArtifacts", new { eventId = item.EventId, sequence = item.Sequence, artifacts = item.Artifacts }, cancellationToken);
+                    else if (audience != EventAudience.Notifications)
+                        await hub.Clients.Client(connectionId).SendAsync("history", item, cancellationToken);
                     continue;
                 }
+                if (audience is EventAudience.History or EventAudience.Artifacts or EventAudience.RejectedPlate) continue;
                 if (!Matches(item, subscription) || !PassesCooldown(connectionId, item, subscription)) continue;
                 await hub.Clients.Client(connectionId).SendAsync("detection", ClientEventDelivery.Project(item, subscription, triggers ?? []), cancellationToken);
             }
         }
-        finally { ReplayGate.Release(); }
+        finally
+        {
+            // Advance the external cursor while replay is excluded. A new
+            // subscriber then receives this scenario via live delivery or replay.
+            releaseForReplay?.MarkArtifactsComplete(item.Sequence);
+            ReplayGate.Release();
+        }
     }
 
     internal static bool Matches(DetectionEventEnvelope item, ClientSubscription subscription)

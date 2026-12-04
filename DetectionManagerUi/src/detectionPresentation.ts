@@ -29,6 +29,16 @@ export function detectionPercent(value: unknown): string {
   return `${Math.round(value <= 1 ? value * 100 : value)}%`;
 }
 
+export function rejectedPlateReason(reason: unknown): string {
+  const reasonLabels: Record<string, string> = {
+    RecognitionFailed: "متن خوانده نشد",
+    LowRecognitionConfidence: "اطمینان پایین خوانش",
+    IncompleteText: "متن ناقص",
+    InvalidTextFormat: "قالب نامعتبر پلاک",
+  };
+  return typeof reason === "string" && reason ? reasonLabels[reason] ?? reason : "—";
+}
+
 const dateTime = new Intl.DateTimeFormat("fa-IR", { dateStyle: "short", timeStyle: "medium" });
 export function detectionTimestamp(value: string): string {
   const date = new Date(value);
@@ -58,9 +68,20 @@ export function detectionSummaries(event: DetectionEvent): DetectionSummary[] {
     const threshold = component.threshold ?? (kind === "plate" ? component.plateThreshold : undefined);
     if (number(threshold)) item.metrics.push({ label: "حداقل تشخیص", value: detectionPercent(threshold) });
     if (kind === "plate") {
+      if (event.recordKind === "RejectedPlate") {
+        item.value = typeof component.plateText === "string" && component.plateText !== "" ? component.plateText : "خوانده نشد";
+        item.status = rejectedPlateReason(component.rejectionReason);
+        item.tone = "rejected";
+        item.metrics.push({ label: "اطمینان OCR", value: detectionPercent(component.recognitionConfidence) });
+        result.push(item);
+        continue;
+      }
       item.value = text(component.plateText) || item.value;
-      if (component.isValidIranianPlate === true) { item.status = "پلاک معتبر"; item.tone = "accepted"; }
-      else if (component.isValidIranianPlate === false) { item.status = "متن نامعتبر"; item.tone = "rejected"; }
+      const validPlate = component.plateAlphabet === "latin_plate"
+        ? component.status === "Accepted"
+        : component.isValidIranianPlate;
+      if (validPlate === true) { item.status = "پلاک معتبر"; item.tone = "accepted"; }
+      else if (validPlate === false) { item.status = "متن نامعتبر"; item.tone = "rejected"; }
       const source = text(component.recognitionSource);
       if (source || text(component.recognitionModel)) {
         if (number(component.recognitionConfidence)) item.metrics.push({
@@ -107,7 +128,7 @@ export function detectionPreviews(event: DetectionEvent): DetectionPreview[] {
   if (event.components.plate) add(["platecrop"], "پلاک", "plate");
   if (event.components.face) add(["facealignedcrop", "detectioncrop"], "چهره", "face");
   if (event.components.palm) add(["palmcrop"], "کف دست", "palm");
-  if (!result.length) add(["detectioncrop", "roiannotated", "fullframeraw", "associatedframeraw"], "تصویر تشخیص");
+  if (!result.length && event.recordKind !== "RejectedPlate") add(["detectioncrop", "roiannotated", "fullframeraw", "associatedframeraw"], "تصویر تشخیص");
   return result;
 }
 

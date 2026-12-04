@@ -52,6 +52,7 @@ public sealed partial class CameraSettingsForm : Form
     private readonly CheckBox _chkPlateEnabled = new();
     private readonly CheckBox _chkCameraEnabled = new();
     private readonly CheckBox _chkCharacterRecognition = new();
+    private readonly CheckBox _chkSupplementaryOcr = new();
     private readonly CheckBox _chkFaceEnabled = new();
     private readonly CheckBox _chkFaceRecognition = new();
     private readonly CheckBox _chkPalmEnabled = new();
@@ -301,8 +302,9 @@ public sealed partial class CameraSettingsForm : Form
         AddRow(properties, "Threads (ONNX Runtime IntraOp)", ConfigureNumber(_numThreads, 1, Math.Max(1, Math.Min(16, Environment.ProcessorCount)), 1, 0));
         AddRow(properties, "Track max misses", ConfigureNumber(_numTrackMisses, 1, 30, 1, 0));
         AddRow(properties, "History event cooldown (seconds)", ConfigureNumber(_numPlateEventCooldown, 0, 3600, 1, 0));
-        AddSection(properties, "PLATE OCR  •  Combined models use OCR only for weak or incomplete text");
+        AddSection(properties, "Plate OCR");
         AddRow(properties, "Enable OCR / fallback", ConfigureCheckBox(_chkCharacterRecognition));
+        AddRow(properties, "Supplementary OCR", ConfigureCheckBox(_chkSupplementaryOcr));
         AddRow(properties, "Recognition model", ConfigureCombo(_cmbCharacterModel));
         AddRow(properties, "Recognition FPS per tracked plate", ConfigureNumber(_numCharacterMaxFps, 0, 30, 1, 0));
         AddSection(properties, "FACE DETECTION  •  YuNet finds face boxes");
@@ -820,6 +822,7 @@ public sealed partial class CameraSettingsForm : Form
         _numPalmTrackMisses.Value = Math.Clamp(palm.TrackMaxMisses, 1, 60);
 
         _chkCharacterRecognition.Checked = plate.CharacterRecognitionEnabled;
+        _chkSupplementaryOcr.Checked = plate.SupplementaryOcr;
         _cmbCharacterModel.SelectedItem = _cmbCharacterModel.Items.Contains(plate.CharacterModelFile)
             ? plate.CharacterModelFile
             : _cmbCharacterModel.Items.Cast<string>().FirstOrDefault();
@@ -913,6 +916,7 @@ public sealed partial class CameraSettingsForm : Form
                 plateOptions.Confidence = (float)_numConfidence.Value;
                 plateOptions.NmsIoU = (float)_numIou.Value;
                 plateOptions.CharacterRecognitionEnabled = _chkCharacterRecognition.Checked;
+                plateOptions.SupplementaryOcr = _chkSupplementaryOcr.Checked;
                 plateOptions.CharacterModelFile = _cmbCharacterModel.SelectedItem?.ToString() ?? plateOptions.CharacterModelFile;
                 plateOptions.CharacterConfidence = (float)_numCharacterConfidence.Value;
                 plateOptions.CharacterMaxFps = (int)_numCharacterMaxFps.Value;

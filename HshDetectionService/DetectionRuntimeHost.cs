@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Text.Json;
@@ -18,6 +20,11 @@ namespace HshDetectionService;
 
 public sealed partial class DetectionRuntimeHost : IAsyncDisposable
 {
+    private static readonly Meter EventMeter = new("HshDetectionService.Events");
+    private static readonly Histogram<double> QueueDuration = EventMeter.CreateHistogram<double>("event.queue.duration", "ms");
+    private static readonly Histogram<double> RecordDuration = EventMeter.CreateHistogram<double>("event.record.duration", "ms");
+    private static readonly Histogram<double> ArtifactDuration = EventMeter.CreateHistogram<double>("event.artifact.duration", "ms");
+    private static readonly Histogram<double> HistorySendDuration = EventMeter.CreateHistogram<double>("event.history.send.duration", "ms");
     private readonly object _gate = new();
     // Camera controls may stop/join worker threads. Keep their lifetime lock
     // separate from the short dictionary lock used by preview callbacks.
@@ -155,7 +162,8 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
         }
         if (_eventWorker is not null)
         {
-            try { await _eventWorker.WaitAsync(cancellationToken); } catch { }
+            // The drained worker still owns accepted frames and writes to the store.
+            await _eventWorker;
         }
         _identityDatabase?.Dispose();
         _eventStore.Dispose();
@@ -428,7 +436,8 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
         Camera camera = new(settings, processingRegistry: ProcessingModules, license: License);
         camera.ConfigurePreview(Size.Empty, enabled: false, maxFps: _servicePreviewFps);
         camera.FrameReady += Camera_FrameReady;
-        camera.PipelineResultsReady += Camera_PipelineResultsReady;
+        camera.FrameResultsReady += Camera_FrameResultsReady;
+        camera.RejectedPlateResultsReady += Camera_RejectedPlateResultsReady;
         camera.StatusChanged += Camera_StatusChanged;
         return camera;
     }
@@ -436,7 +445,8 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
     private void DetachCamera(Camera camera)
     {
         camera.FrameReady -= Camera_FrameReady;
-        camera.PipelineResultsReady -= Camera_PipelineResultsReady;
+        camera.FrameResultsReady -= Camera_FrameResultsReady;
+        camera.RejectedPlateResultsReady -= Camera_RejectedPlateResultsReady;
         camera.StatusChanged -= Camera_StatusChanged;
     }
 
@@ -471,19 +481,32 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
         }
     }
 
-    private void Camera_PipelineResultsReady(CameraRuntime camera, IReadOnlyList<AnalysisDetection> detections)
+    private void Camera_FrameResultsReady(CameraRuntime camera, IReadOnlyList<AnalysisDetection> detections,
+        Mat frame, DateTime observedAt, long sequence)
     {
         AnalysisDetection[] accepted = detections.Where(detection =>
             (detection.Kind == AnalysisKind.Plate || detection.Kind == AnalysisKind.Face || detection.Kind == AnalysisKind.Palm) && IsAccepted(detection)).ToArray();
         if (accepted.Length == 0) return;
-        Bitmap? raw = camera.TryGetLatestRawFrame(out long rawSequence);
-        if (raw is null) return;
-        var current = new List<PendingComponent>(accepted.Length);
+        EnqueueDetections(camera, accepted, frame.ToBitmap(), observedAt, sequence);
+    }
+
+    private void Camera_RejectedPlateResultsReady(CameraRuntime camera, IReadOnlyList<AnalysisDetection> detections,
+        Mat sourceFrame, DateTime observedAtUtc, long frameSequence)
+    {
+        var recording = _settingsStore.RejectedPlateRecording;
+        if (!recording.Enabled) return;
+        var eligible = detections.Where(item => item.Confidence >= recording.MinimumBoxConfidence).ToArray();
+        if (eligible.Length > 0)
+            EnqueueDetections(camera, eligible, sourceFrame.ToBitmap(), observedAtUtc, frameSequence);
+    }
+
+    private void EnqueueDetections(CameraRuntime camera, IReadOnlyList<AnalysisDetection> detections,
+        Bitmap raw, DateTime timestamp, long frameSequence)
+    {
+        var current = new List<PendingComponent>(detections.Count);
         try
         {
-            DateTime timestamp = DateTime.UtcNow;
-            long frameSequence = rawSequence > 0 ? rawSequence : camera.FrameSource.CapturedFrames;
-            foreach (AnalysisDetection detection in accepted)
+            foreach (AnalysisDetection detection in detections)
             {
                 Rectangle bounds = Rectangle.Intersect(detection.Bounds, new Rectangle(Point.Empty, raw.Size));
                 if (bounds.Width <= 0 || bounds.Height <= 0) continue;
@@ -526,59 +549,68 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
 
     private async Task ProcessEventQueueAsync(CancellationToken cancellationToken)
     {
+        Task previousImages = Task.CompletedTask;
         await foreach (DetectionWork work in _eventQueue.Reader.ReadAllAsync())
         {
-            try { await PersistEventAsync(work, CancellationToken.None); }
+            QueueDuration.Record(Stopwatch.GetElapsedTime(work.EnqueuedAt).TotalMilliseconds);
+            var batch = new EventBatch(work, _settingsStore.Service);
+            try { await PersistRecordsAsync(batch, cancellationToken); }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
             catch (Exception ex) { _logger.LogError(ex, "Failed to persist detection event for camera {CameraId}.", work.CameraId); }
-            finally { work.Dispose(); }
+            if (batch.Images.Count == 0 && batch.Scenarios.Count == 0)
+            {
+                work.Dispose();
+                continue;
+            }
+            // Only one image writer owns a frame outside the capture queue. The
+            // next batch can commit and reach the panel while this one encodes.
+            await previousImages;
+            previousImages = Task.Run(() => CompleteArtifactsAsync(batch, cancellationToken));
         }
+        await previousImages;
     }
 
-    private async Task PersistEventAsync(DetectionWork work, CancellationToken cancellationToken)
+    private async Task PersistRecordsAsync(EventBatch batch, CancellationToken cancellationToken)
     {
-        ServiceSettingsDocument service = _settingsStore.Service;
-        DateTime retention = DateTime.UtcNow.AddDays(Math.Max(1, service.Retention.ArtifactDays));
+        DetectionWork work = batch.Work;
+        ServiceSettingsDocument service = batch.Settings;
         var observations = new List<DetectionEventEnvelope>();
-        var newObservations = new List<DetectionEventEnvelope>();
-        var completed = new List<DetectionEventEnvelope>();
         foreach (PendingComponent component in work.Components)
         {
+            bool rejectedPlate = component.Detection.Kind == AnalysisKind.Plate && !IsAccepted(component.Detection);
+            if (rejectedPlate)
+            {
+                // The recording switch or confidence floor may have changed since capture.
+                var recording = _settingsStore.RejectedPlateRecording;
+                if (!recording.Enabled || !CameraRuntime.IsRejectedPlateForHistory(component.Detection, recording.MinimumBoxConfidence))
+                    continue;
+            }
             string eventId = Guid.NewGuid().ToString("N");
             DetectionEventEnvelope observation = BuildEvent(work, [component], eventId, service);
-            observation.RecordKind = "Detection";
+            observation.RecordKind = rejectedPlate ? "RejectedPlate" : "Detection";
+            if (rejectedPlate)
+            {
+                observation.EventType = "PlateRejected";
+                observation.Scenario = string.Empty;
+            }
             // Metadata is committed first so an artifact failure cannot erase the
             // diagnosis. Images remain owned solely by this observation.
             int cooldownSeconds = GetMetadataInt(component.Detection, "HistoryEventCooldownSeconds");
             if (component.Detection.Metadata?.ContainsKey("HistoryEventCooldownSeconds") != true)
                 cooldownSeconds = GetMetadataInt(component.Detection, "FaceEventCooldownSeconds");
-            var write = _eventStore.AppendObservation(observation, cooldownSeconds);
+            long recordStart = Stopwatch.GetTimestamp();
+            var write = rejectedPlate
+                ? _eventStore.AppendRejectedPlate(observation, cooldownSeconds)
+                : _eventStore.AppendObservation(observation, cooldownSeconds);
+            RecordDuration.Record(Stopwatch.GetElapsedTime(recordStart).TotalMilliseconds);
             observation = write.Record;
-            observations.Add(observation);
+            if (!rejectedPlate) observations.Add(observation);
             if (!write.Created) continue;
-            try
-            {
-                observation.Artifacts.Add(_artifactStore.SaveBitmap(eventId, "FullFrameRaw", component.FullFrame, component.SourceFrameSequence, retention));
-                string cropType = component.Detection.Kind switch { AnalysisKind.Face => "DetectionCrop", AnalysisKind.Palm => "PalmCrop", _ => "PlateCrop" };
-                using var crop = component.FullFrame.Clone(component.Bounds, PixelFormat.Format24bppRgb);
-                observation.Artifacts.Add(_artifactStore.SaveBitmap(eventId, cropType, crop, component.SourceFrameSequence, retention));
-                if (TryGetMetadataBytes(component.Detection, "AlignedFaceJpeg", out byte[]? alignedFace) && alignedFace is not null)
-                {
-                    using var stream = new MemoryStream(alignedFace, false);
-                    using var aligned = new Bitmap(stream);
-                    observation.Artifacts.Add(_artifactStore.SaveBitmap(eventId, "FaceAlignedCrop", aligned, component.SourceFrameSequence, retention));
-                }
-            }
-            catch (Exception)
-            {
-                // No source URL or credentials are included in diagnostics.
-                _logger.LogWarning("Artifacts unavailable for observation {ObservationId}.", observation.Sequence);
-            }
-            foreach (var artifact in observation.Artifacts) artifact.DetectionId = observation.Sequence;
-            _eventStore.UpdateObservationArtifacts(observation);
-            newObservations.Add(observation);
+            batch.Images.Add((component, observation));
+            await DeliverAsync(observation, rejectedPlate ? EventAudience.RejectedPlate : EventAudience.History, service.Triggers, cancellationToken);
         }
 
+        if (observations.Count == 0) return;
         int window = service.HistorySubscription.Profiles.Count == 0 ? 0 :
             service.HistorySubscription.Profiles.Max(profile => Math.Clamp(profile.WindowMs, 0, 10_000));
         IReadOnlyList<DetectionEventEnvelope> recent = service.HistorySubscription.Profiles.Count == 0 ? [] :
@@ -615,27 +647,117 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
                 ["suppressedTriggerIds"] = new JsonArray(suppressedKeys.Select(pair => JsonValue.Create(pair.Key)).ToArray()),
                 ["matchingTriggerKeys"] = matchingKeys, ["suppressedTriggerKeys"] = suppressedKeys
             };
-            DetectionEventEnvelope stored = _eventStore.Append(scenario, historyKey, service.Invocations);
+            long recordStart = Stopwatch.GetTimestamp();
+            DetectionEventEnvelope stored = _eventStore.Append(scenario, historyKey, service.Invocations, awaitArtifacts: true);
+            batch.Scenarios.Add(stored);
             _eventStore.TouchSighting(stored, scenario.OccurredAtUtc, DetectionRepeatPolicy.FrameNumber(anchor), scenario.Source["processingSessionId"]?.ToString());
-            completed.Add(stored);
+            RecordDuration.Record(Stopwatch.GetElapsedTime(recordStart).TotalMilliseconds);
+            await DeliverAsync(stored, EventAudience.History, service.Triggers, cancellationToken);
         }
-        // A disconnected/slow client must never interrupt persistence of other
-        // observations from this batch. All records are committed before delivery.
-        if (_shutdown.IsCancellationRequested) return;
-        using var delivery = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdown.Token);
-        delivery.CancelAfter(TimeSpan.FromSeconds(2));
-        foreach (DetectionEventEnvelope stored in newObservations.Concat(completed))
+    }
+
+    private async Task CompleteArtifactsAsync(EventBatch batch, CancellationToken cancellationToken)
+    {
+        try
         {
-            try { await DetectionHub.PublishAsync(_hub, stored, delivery.Token, service.Triggers); }
-            catch (OperationCanceledException)
+            foreach (var (component, observation) in batch.Images)
             {
-                _logger.LogWarning("Live delivery deferred; committed records remain available for replay.");
-                break;
+                long start = Stopwatch.GetTimestamp();
+                try
+                {
+                    bool rejectedPlate = observation.RecordKind == "RejectedPlate";
+                    if (rejectedPlate)
+                    {
+                        lock (_artifactStore.RejectedPlateImageGate)
+                        {
+                            if (!_eventStore.ExistsRejectedPlate(observation.EventId)) continue;
+                            if (!SaveAndAttachImages(component, observation, batch.Settings.Retention.ArtifactDays, rejectedPlate)) continue;
+                        }
+                    }
+                    else if (!SaveAndAttachImages(component, observation, batch.Settings.Retention.ArtifactDays, rejectedPlate)) continue;
+                }
+                catch (Exception)
+                {
+                    _logger.LogWarning("Failed to attach images to observation {Sequence}.", observation.Sequence);
+                    continue;
+                }
+                finally { ArtifactDuration.Record(Stopwatch.GetElapsedTime(start).TotalMilliseconds); }
+                var audience = observation.RecordKind == "RejectedPlate" ? EventAudience.RejectedPlate : EventAudience.Artifacts;
+                await DeliverAsync(observation, audience, batch.Settings.Triggers, cancellationToken);
             }
-            catch (Exception)
+            foreach (var stored in batch.Scenarios)
             {
-                _logger.LogWarning("Live delivery failed for record {Sequence}; it remains available for replay.", stored.Sequence);
+                try
+                {
+                    var ready = _eventStore.Get(stored.EventId);
+                    if (ready is null) continue;
+                    await DeliverAsync(ready, EventAudience.Artifacts, batch.Settings.Triggers, cancellationToken);
+                    await DeliverAsync(ready, EventAudience.Notifications, batch.Settings.Triggers, cancellationToken);
+                }
+                catch (Exception)
+                {
+                    _logger.LogWarning("Failed to read saved scenario {Sequence} for delivery.", stored.Sequence);
+                }
+                // Also release jobs on shutdown or a timeout before the hub
+                // could enter its replay gate.
+                finally { _eventStore.MarkArtifactsComplete(stored.Sequence); }
             }
+        }
+        finally { batch.Work.Dispose(); }
+    }
+
+    private bool SaveAndAttachImages(PendingComponent component, DetectionEventEnvelope observation, int retentionDays, bool rejectedPlate)
+    {
+        SaveObservationImages(component, observation, retentionDays);
+        bool attached = rejectedPlate ? _eventStore.UpdateRejectedPlateArtifacts(observation) : _eventStore.UpdateObservationArtifacts(observation);
+        if (!attached) _artifactStore.DeleteObservationArtifacts(observation.EventId, observation.OccurredAtUtc, rejectedPlate);
+        return attached;
+    }
+
+    private void SaveObservationImages(PendingComponent component, DetectionEventEnvelope observation, int retentionDays)
+    {
+        DateTime retention = DateTime.UtcNow.AddDays(Math.Max(1, retentionDays));
+        void Save(string type, Bitmap image)
+        {
+            var artifact = _artifactStore.SaveBitmap(observation.EventId, type, image, component.SourceFrameSequence,
+                retention, observation.OccurredAtUtc, rejectedPlate: observation.RecordKind == "RejectedPlate");
+            artifact.DetectionId = observation.Sequence;
+            observation.Artifacts.Add(artifact);
+        }
+        try
+        {
+            Save("FullFrameRaw", component.FullFrame);
+            string cropType = component.Detection.Kind switch { AnalysisKind.Face => "DetectionCrop", AnalysisKind.Palm => "PalmCrop", _ => "PlateCrop" };
+            using var crop = component.FullFrame.Clone(component.Bounds, PixelFormat.Format24bppRgb);
+            Save(cropType, crop);
+            if (TryGetMetadataBytes(component.Detection, "AlignedFaceJpeg", out byte[]? alignedFace) && alignedFace is not null)
+            {
+                using var stream = new MemoryStream(alignedFace, false);
+                using var aligned = new Bitmap(stream);
+                Save("FaceAlignedCrop", aligned);
+            }
+        }
+        catch (Exception)
+        {
+            _logger.LogWarning("Some images are unavailable for observation {Sequence}.", observation.Sequence);
+        }
+    }
+
+    private async Task DeliverAsync(DetectionEventEnvelope record, EventAudience audience, IReadOnlyList<TriggerDefinition> triggers, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested) return;
+        using var delivery = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        delivery.CancelAfter(TimeSpan.FromSeconds(2));
+        long start = Stopwatch.GetTimestamp();
+        try { await DetectionHub.PublishAsync(_hub, record, delivery.Token, triggers, audience,
+            releaseForReplay: audience == EventAudience.Notifications ? _eventStore : null); }
+        catch (Exception)
+        {
+            _logger.LogWarning("Live delivery deferred for record {Sequence}; saved data remains available.", record.Sequence);
+        }
+        finally
+        {
+            if (audience == EventAudience.History) HistorySendDuration.Record(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
         }
     }
 
@@ -756,10 +878,14 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
         }
         else if (detection.Kind == AnalysisKind.Plate)
         {
-            component["plateText"] = GetMetadataString(detection, "PlateText") ?? detection.Label;
+            string? rejectionReason = GetMetadataString(detection, "RejectionReason");
+            component["plateText"] = GetMetadataString(detection, "PlateText") ?? (rejectionReason is null ? detection.Label : "");
+            if (rejectionReason is not null) component["rejectionReason"] = rejectionReason;
             component["plateConfidence"] = detection.Confidence;
             component["plateThreshold"] = GetMetadataFloat(detection, "Threshold");
-            component["isValidIranianPlate"] = GetMetadataBool(detection, "Accepted");
+            bool usesLatinAlphabet = GetMetadataString(detection, "PlateAlphabet") == "latin_plate";
+            component["isValidIranianPlate"] = !usesLatinAlphabet && GetMetadataBool(detection, "Accepted");
+            if (usesLatinAlphabet) component["plateAlphabet"] = "latin_plate";
             component["recognitionConfidence"] = GetMetadataFloat(detection, "RecognitionConfidence");
             component["recognitionModel"] = GetMetadataString(detection, "RecognitionModel");
             component["recognitionSource"] = GetMetadataString(detection, "RecognitionSource");
@@ -806,8 +932,8 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
     private static bool IsAccepted(AnalysisDetection detection)
     {
         // An explicit module decision is authoritative. In particular, an
-        // invalid OCR plate may still have high detector confidence, but it
-        // must not be persisted, trigger an action, or be sent to clients.
+        // invalid OCR plate may still have high detector confidence and belongs
+        // in the independent rejected history.
         if (detection.Metadata?.TryGetValue("Accepted", out object? acceptedValue) == true &&
             acceptedValue is bool accepted)
             return accepted;
@@ -872,6 +998,12 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
         public DateTime Timestamp { get; }
     }
 
+    private sealed record EventBatch(DetectionWork Work, ServiceSettingsDocument Settings)
+    {
+        public List<(PendingComponent Component, DetectionEventEnvelope Observation)> Images { get; } = [];
+        public List<DetectionEventEnvelope> Scenarios { get; } = [];
+    }
+
     private sealed class DetectionWork : IDisposable
     {
         public DetectionWork(string cameraId, IReadOnlyList<PendingComponent> components, string associationType, string processingSessionId)
@@ -883,6 +1015,7 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
             Timestamp = components.Min(item => item.Timestamp);
         }
         public string CameraId { get; }
+        public long EnqueuedAt { get; } = Stopwatch.GetTimestamp();
         public IReadOnlyList<PendingComponent> Components { get; }
         public string AssociationType { get; }
         public string ProcessingSessionId { get; }

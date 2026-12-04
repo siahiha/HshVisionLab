@@ -63,6 +63,18 @@ static class ServiceChecks
                 $"service/{triggerKind}/processing-cooldown-does-not-block-fresh-trigger-evaluation");
         }
 
+        await using (var fixture = new RuntimeFixture(audit, "PlateRecognition", 0, 0))
+            await fixture.CheckLiveImageOrder();
+
+        await using (var fixture = new RuntimeFixture(audit, "PlateRecognition", 0, 0))
+            await fixture.CheckRejectedPlateIsolation();
+
+        await using (var fixture = new RuntimeFixture(audit, "PlateRecognition", 0, 0))
+            await fixture.CheckRejectedPlateConfidence();
+
+        await using (var fixture = new RuntimeFixture(audit, "PlateRecognition", 0, 0))
+            await fixture.CheckRejectedPlateRecordingSetting();
+
         await using (var fixture = new RuntimeFixture(audit, "PlateFaceMatch", 40, 60))
         {
             foreach (int seconds in new[] { 0, 40, 60, 80 }) await fixture.Emit(seconds);
@@ -146,6 +158,9 @@ sealed class RuntimeFixture : IAsyncDisposable
     private const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance;
     private readonly Audit _audit;
     private readonly DetectionRuntimeHost _host;
+    private readonly ServiceSettingsStore _settings;
+    private readonly RecordingClients _clients = new("audit");
+    private readonly DetectionHub _history;
     private readonly WebRtcGateway _gateway = new();
     private long _frame;
     public EventStore Store { get; }
@@ -156,21 +171,216 @@ sealed class RuntimeFixture : IAsyncDisposable
         Kinds = new[] { "plate", "face", "palm" }.Where(kind => triggerKind.Contains(kind, StringComparison.OrdinalIgnoreCase)).ToArray();
         var paths = new ServicePaths(Path.Combine(audit.Root, "runtime-" + Guid.NewGuid().ToString("N")));
         Store = new EventStore(paths);
-        var settings = new ServiceSettingsStore(paths);
+        _settings = new ServiceSettingsStore(paths);
         ClientSubscriptionProfile Profile(string id) => new()
         {
             Id = id, Mode = "All", PlateRequired = Kinds.Contains("plate"), FaceRequired = Kinds.Contains("face"),
             PalmRequired = Kinds.Contains("palm"), WindowMs = 0, CooldownSeconds = scenarioCooldown
         };
-        var config = settings.Service;
+        var config = _settings.Service;
         config.HistorySubscription.Profiles = duplicateProfile ? [Profile("one"), Profile("two")] : [Profile("one")];
         config.Triggers = [new TriggerDefinition { Id = "test-trigger", Kinds = [triggerKind], CooldownSeconds = triggerCooldown }];
         config.Invocations = [];
-        settings.SaveService(config);
-        _host = new DetectionRuntimeHost(paths, settings, Store, new ArtifactStore(paths),
-            new RecordingHubContext(new RecordingClients("audit")), _gateway, NullLogger<DetectionRuntimeHost>.Instance);
+        _settings.SaveService(config);
+        _history = new DetectionHub(Store, _settings) { Context = new RecordingContext("audit"), Clients = _clients, Groups = new RecordingGroups() };
+        _host = new DetectionRuntimeHost(paths, _settings, Store, new ArtifactStore(paths),
+            new RecordingHubContext(_clients), _gateway, NullLogger<DetectionRuntimeHost>.Instance);
     }
-    public async Task Emit(double seconds)
+
+    public async Task CheckLiveImageOrder()
+    {
+        var metadata = new Dictionary<long, string>();
+        var updates = new List<long>();
+        bool metadataReady = true, artifactsReady = true;
+        var proxy = _clients.For("audit");
+        await _history.OnConnectedAsync();
+        try
+        {
+            await _history.SubscribeHistory();
+            proxy.OnSend = (method, args) =>
+            {
+                if (method == "history" && args.Single() is DetectionEventEnvelope item)
+                {
+                    var stored = Store.Get(item.EventId);
+                    string imageDirectory = _host.Paths.ArtifactDirectory;
+                    metadataReady &= stored is not null && stored.Sequence == item.Sequence && stored.Artifacts.Count == 0 &&
+                        item.Artifacts.Count == 0 && (!Directory.Exists(imageDirectory) ||
+                        !Directory.EnumerateFiles(imageDirectory, "*.jpg", SearchOption.AllDirectories).Any());
+                    metadataReady &= metadata.TryAdd(item.Sequence, item.RecordKind);
+                }
+                else if (method == "historyArtifacts")
+                {
+                    var patch = JsonSerializer.SerializeToElement(args.Single(), ServiceJson.Options);
+                    long sequence = patch.GetProperty("sequence").GetInt64();
+                    var stored = Store.Get(patch.GetProperty("eventId").GetString()!);
+                    var ids = patch.GetProperty("artifacts").EnumerateArray().Select(image => image.GetProperty("artifactId").GetString()).ToArray();
+                    artifactsReady &= metadata.ContainsKey(sequence) && stored is not null && stored.Sequence == sequence &&
+                        stored.Artifacts.Any(image => image.Type == "FullFrameRaw") &&
+                        stored.Artifacts.Any(image => image.Type == "PlateCrop") &&
+                        stored.Artifacts.Select(image => image.ArtifactId).Order().SequenceEqual(ids.Order()) &&
+                        stored.Artifacts.All(image => new FileInfo(_host.Artifacts.Resolve(image)) is { Exists: true, Length: > 0 });
+                    updates.Add(sequence);
+                }
+            };
+            await Emit(0);
+            _audit.Check(metadataReady && metadata.Values.Order().SequenceEqual(new[] { "Detection", "Scenario" }),
+                "service/committed-observation-and-scenario-reach-history-before-jpeg-write");
+            _audit.Check(artifactsReady && updates.Count == 2 && updates.Order().SequenceEqual(metadata.Keys.Order()),
+                "service/observation-and-scenario-image-updates-resolve-committed-files");
+        }
+        finally
+        {
+            proxy.OnSend = null;
+            await _history.OnDisconnectedAsync(null);
+        }
+    }
+    public async Task CheckRejectedPlateIsolation()
+    {
+        await _history.OnConnectedAsync();
+        try
+        {
+            await _history.SubscribeHistory();
+            var messages = _clients.For(_history.Context.ConnectionId).Messages;
+            messages.Clear();
+            await Emit(0, "12", "IncompleteText");
+            await Emit(1, "123", "IncompleteText");
+            var first = Store.ReadRejectedPlates().Single();
+            _audit.Check(first.Components["plate"]["plateText"]?.ToString() == "12" &&
+                first.Components["plate"]["rejectionReason"]?.ToString() == "IncompleteText" &&
+                first.Source["sightingCount"]?.GetValue<long>() == 2 && Store.CurrentSequence() == 0 &&
+                messages.Select(message => message.Method).SequenceEqual(["rejectedPlate", "rejectedPlate"]),
+                "rejected/same-track-uses-one-independent-row-and-live-feed");
+            string root = _host.Paths.RejectedPlateArtifactDirectory + Path.DirectorySeparatorChar;
+            _audit.Check(first.Artifacts.Count == 2 && first.Artifacts.All(image =>
+                image.SourceFrameSequence == 1 && image.DownloadUrl.StartsWith("/api/v1/rejected-plates/") &&
+                _host.Artifacts.Resolve(image).StartsWith(root, StringComparison.OrdinalIgnoreCase) && File.Exists(_host.Artifacts.Resolve(image))) &&
+                Directory.EnumerateFiles(root, "*.jpg", SearchOption.AllDirectories).Count() == 2,
+                "rejected/one-image-set-from-first-observation-in-own-directory");
+            await Emit(2);
+            _audit.Check(Store.ReadLatest(10).Count == 2 && Scenarios().Length == 1 &&
+                Store.ReadRejectedPlates().Count == 1, "rejected/valid-plate-immediately-creates-normal-observation-and-scenario");
+            await Emit(1200, "", "LowRecognitionConfidence");
+            _audit.Check(Store.ReadRejectedPlates().Count == 2 && Store.ReadRejectedPlates(1)[0].Components["plate"]["plateText"]?.ToString() == "",
+                "rejected/fixed-window-expires-and-empty-ocr-stays-empty");
+        }
+        finally { await _history.OnDisconnectedAsync(null); }
+    }
+
+    public async Task CheckRejectedPlateConfidence()
+    {
+        string directory = _host.Paths.RejectedPlateArtifactDirectory;
+        int ImageCount() => Directory.Exists(directory) ? Directory.EnumerateFiles(directory, "*.jpg", SearchOption.AllDirectories).Count() : 0;
+        void SetMinimum(float confidence)
+        {
+            var service = _settings.Service;
+            service.Runtime.RejectedPlateMinimumBoxConfidence = confidence;
+            _settings.SaveService(service, service.Revision);
+        }
+
+        await _history.OnConnectedAsync();
+        try
+        {
+            await _history.SubscribeHistory();
+            var messages = _clients.For(_history.Context.ConnectionId).Messages;
+            messages.Clear();
+            await Emit(0, "12", "IncompleteText", .799f);
+            await Emit(1, "", "LowRecognitionConfidence", .88f, .90f);
+            await Emit(2, "12", "IncompleteText", float.NaN);
+            await Emit(3, "12", "IncompleteText", float.PositiveInfinity);
+            await Emit(4, "12", "IncompleteText", taskThreshold: null);
+            await Emit(5, "12", "IncompleteText", taskThreshold: float.NaN);
+            await Emit(6, "12", "IncompleteText", taskThreshold: -0.1f);
+            await Emit(7, "12", "IncompleteText", attempted: false);
+            await Emit(8, "12345678", "InvalidTextFormat");
+            await Emit(9, "", "RecognitionFailed");
+            await Emit(10, "", "LowDetectionConfidence");
+            await Emit(11, "12", "IncompleteText", 1.01f);
+            _audit.Check(Store.ReadRejectedPlates().Count == 0 && ImageCount() == 0 && messages.Count == 0 && Store.CurrentSequence() == 0,
+                "rejected-confidence/weak-box-invalid-threshold-stale-read-and-non-ocr-reasons-create-no-record-images-or-message");
+
+            await Emit(20, "12", "IncompleteText", .80f);
+            await Emit(21, "123", "IncompleteText", .799f);
+            var first = Store.ReadRejectedPlates().Single();
+            _audit.Check(first.Source["sightingCount"]?.GetValue<long>() == 1 && ImageCount() == 2 && messages.Count(m => m.Method == "rejectedPlate") == 2,
+                "rejected-confidence/inclusive-default-admits-partial-read-and-weak-repeat-has-no-effect");
+
+            messages.Clear();
+            SetMinimum(.65f);
+            await Emit(1220, "", "LowRecognitionConfidence", .70f, .70f);
+            _audit.Check(Store.ReadRejectedPlates().Count == 2 && ImageCount() == 4 && messages.Count(m => m.Method == "rejectedPlate") == 2,
+                "rejected-confidence/lowered-floor-applies-to-next-empty-read-at-exact-task-threshold");
+            messages.Clear();
+            SetMinimum(.90f);
+            await Emit(2420, "12", "IncompleteText", .89f);
+            _audit.Check(Store.ReadRejectedPlates().Count == 2 && ImageCount() == 4 && messages.Count == 0 &&
+                new ServiceSettingsStore(_host.Paths).Service.Runtime.RejectedPlateMinimumBoxConfidence == .90f,
+                "rejected-confidence/raised-floor-blocks-next-rejected-read");
+            await Emit(2421, boxConfidence: .60f);
+            _audit.Check(Store.ReadLatest(10).Count == 2 && Scenarios().Length == 1 && messages.Any(m => m.Method == "history") &&
+                messages.All(m => m.Method != "rejectedPlate"), "rejected-confidence/valid-read-below-archive-floor-still-creates-normal-detection");
+        }
+        finally { await _history.OnDisconnectedAsync(null); }
+    }
+
+    public async Task CheckRejectedPlateRecordingSetting()
+    {
+        var paths = _host.Paths;
+        var legacy = new ServicePaths(Path.Combine(_audit.Root, "legacy-rejected-recording-setting"));
+        legacy.EnsureDirectories();
+        File.WriteAllText(legacy.ServiceSettingsPath, """{"runtime":{"previewFps":7}}""");
+        var loaded = new ServiceSettingsStore(legacy).Service.Runtime;
+        _audit.Check(loaded.RecordRejectedPlates && loaded.RejectedPlateMinimumBoxConfidence == .80f && loaded.PreviewFps == 7 &&
+            _settings.Service.Runtime.RecordRejectedPlates && _settings.Service.Runtime.RejectedPlateMinimumBoxConfidence == .80f,
+            "rejected-recording/default-enabled-for-new-and-existing-settings");
+
+        void SetRecording(bool enabled)
+        {
+            var service = _settings.Service;
+            service.Runtime.RecordRejectedPlates = enabled;
+            _settings.SaveService(service, service.Revision);
+        }
+        HashSet<string> ImageFiles() => Directory.EnumerateFiles(paths.RejectedPlateArtifactDirectory, "*", SearchOption.AllDirectories)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        await _history.OnConnectedAsync();
+        try
+        {
+            await _history.SubscribeHistory();
+            var messages = _clients.For(_history.Context.ConnectionId).Messages;
+            await Emit(0, "12", "IncompleteText");
+            var first = Store.ReadRejectedPlates().Single();
+            var savedFiles = ImageFiles();
+            SetRecording(false);
+            _audit.Check(!new ServiceSettingsStore(paths).Service.Runtime.RecordRejectedPlates,
+                "rejected-recording/disabled-setting-survives-reload");
+            messages.Clear();
+            await Emit(1, "123", "IncompleteText");  // Would update the original sighting.
+            await Emit(1200, "", "LowRecognitionConfidence"); // Would create a new record after the fixed window.
+            var remaining = Store.ReadRejectedPlates();
+            _audit.Check(remaining.Count == 1 && remaining[0].EventId == first.EventId &&
+                remaining[0].Source["sightingCount"]?.GetValue<long>() == 1 && remaining[0].Components["plate"]["plateText"]?.ToString() == "12",
+                "rejected-recording/disabled-preserves-existing-record-and-repeat-count");
+            _audit.Check(savedFiles.Count == 2 && ImageFiles().SetEquals(savedFiles) && messages.Count == 0,
+                "rejected-recording/disabled-preserves-photos-and-produces-no-files-or-live-messages");
+
+            await Emit(1201);
+            _audit.Check(Store.ReadLatest(10).Count == 2 && Scenarios().Length == 1 && messages.Any(message => message.Method == "history") &&
+                messages.All(message => message.Method != "rejectedPlate"), "rejected-recording/valid-plate-persists-and-publishes-while-disabled");
+
+            SetRecording(true);
+            messages.Clear();
+            await Emit(1202, "34", "IncompleteText");
+            var latest = Store.ReadRejectedPlates();
+            _audit.Check(latest.Count == 2 && latest[1].EventId == first.EventId && latest[0].Components["plate"]["plateText"]?.ToString() == "34" &&
+                ImageFiles().Count == 4 && messages.Select(message => message.Method).SequenceEqual(["rejectedPlate", "rejectedPlate"]),
+                "rejected-recording/reenabling-resumes-storage-photos-and-live-delivery");
+            _audit.Check(new ServiceSettingsStore(paths).Service.Runtime.RecordRejectedPlates, "rejected-recording/reenabled-setting-survives-reload");
+        }
+        finally { await _history.OnDisconnectedAsync(null); }
+    }
+
+    public async Task Emit(double seconds, string plateText = "TEST-PLATE", string? rejectionReason = null,
+        float boxConfidence = .99f, float? taskThreshold = .35f, bool attempted = true)
     {
         using var bitmap = new Bitmap(16, 16);
         Type pendingType = typeof(DetectionRuntimeHost).GetNestedType("PendingComponent", BindingFlags.NonPublic)!;
@@ -180,19 +390,29 @@ sealed class RuntimeFixture : IAsyncDisposable
         for (int i = 0; i < Kinds.Length; i++)
         {
             AnalysisKind kind = Enum.Parse<AnalysisKind>(Kinds[i], true);
-            var detection = new AnalysisDetection(kind, kind == AnalysisKind.Plate ? "TEST-PLATE" : "Test Person", .99f,
-                new Rectangle(0, 0, 8, 8), 1, new Dictionary<string, object?>
-                {
-                    ["Accepted"] = true, ["PlateText"] = "TEST-PLATE", ["Recognized"] = true,
-                    ["IdentityId"] = "test-person", ["ProcessingItemId"] = Kinds[i], ["RoiId"] = "roi",
-                    ["HistoryEventCooldownSeconds"] = 1200
-                });
+            var metadata = new Dictionary<string, object?>
+            {
+                ["Accepted"] = rejectionReason is null, ["PlateText"] = plateText, ["RejectionReason"] = rejectionReason, ["Recognized"] = true,
+                ["PlateReadAttempted"] = attempted, ["CharacterCount"] = plateText.Length, ["CharacterThreshold"] = .50f,
+                ["RecognitionConfidence"] = rejectionReason == "LowRecognitionConfidence" ? .25f : .91f,
+                ["IdentityId"] = "test-person", ["ProcessingItemId"] = Kinds[i], ["RoiId"] = "roi",
+                ["HistoryEventCooldownSeconds"] = 1200
+            };
+            if (taskThreshold.HasValue) metadata["Threshold"] = metadata["OverlayThreshold"] = taskThreshold.Value;
+            var detection = new AnalysisDetection(kind, kind == AnalysisKind.Plate ? "TEST-PLATE" : "Test Person", boxConfidence,
+                new Rectangle(0, 0, 8, 8), 1, metadata);
             components.SetValue(Activator.CreateInstance(pendingType, detection, detection.Bounds, bitmap, frame, _audit.Epoch.AddSeconds(seconds)), i);
         }
         object work = Activator.CreateInstance(workType, "synthetic-camera", components, "Independent", "session")!;
-        // Exercise the real persistence/correlation/trigger orchestration with synthetic
-        // images; StartAsync and camera capture are deliberately never invoked.
-        await (Task)typeof(DetectionRuntimeHost).GetMethod("PersistEventAsync", Private)!.Invoke(_host, [work, CancellationToken.None])!;
+        // Feed the production queue and wait for both metadata and images to drain.
+        // No camera or network source is started by the fixture.
+        var hostType = typeof(DetectionRuntimeHost);
+        object queue = hostType.GetMethod("CreateEventQueue", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [1])!;
+        hostType.GetField("_eventQueue", Private)!.SetValue(_host, queue);
+        object writer = queue.GetType().GetProperty("Writer")!.GetValue(queue)!;
+        writer.GetType().GetMethod("TryWrite")!.Invoke(writer, [work]);
+        writer.GetType().GetMethod("TryComplete")!.Invoke(writer, [null]);
+        await (Task)hostType.GetMethod("ProcessEventQueueAsync", Private)!.Invoke(_host, [CancellationToken.None])!;
     }
     public DetectionEventEnvelope[] Scenarios() => Store.ReadLatest(100).Where(item => item.RecordKind == "Scenario").ToArray();
     public async ValueTask DisposeAsync()

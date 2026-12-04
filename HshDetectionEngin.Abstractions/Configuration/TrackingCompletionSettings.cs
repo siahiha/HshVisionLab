@@ -10,6 +10,7 @@ public sealed class RecognitionDefinition
     public AnalysisKind Kind { get; set; } = AnalysisKind.Face;
     public string ModelFile { get; set; } = "face_recognition_sface_2021dec.onnx";
     public float Confidence { get; set; } = .40f;
+    public bool SupplementaryOcr { get; set; } = true;
     public float UnknownMatchThreshold { get; set; } = .35f;
     public int Threads { get; set; } = 1;
     public override string ToString() => Name;

@@ -6,8 +6,13 @@ using HshDetectionService;
 sealed class RecordingProxy : IClientProxy
 {
     public List<(string Method, object?[] Args)> Messages { get; } = [];
+    public Action<string, object?[]>? OnSend { get; set; }
     public Task SendCoreAsync(string method, object?[] args, CancellationToken cancellationToken = default)
-    { Messages.Add((method, args)); return Task.CompletedTask; }
+    {
+        Messages.Add((method, args));
+        OnSend?.Invoke(method, args);
+        return Task.CompletedTask;
+    }
 }
 
 sealed class RecordingClients(string caller) : IHubCallerClients, IHubClients

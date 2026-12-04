@@ -51,4 +51,41 @@ Status polling never performs SQLite work. File metrics are sampled by the backg
 
 ## Verification
 
+### Event database size report
+
+On the Windows service host, run the following command against the affected database or a consistent SQLite backup. Supply the actual database path. The script runs on demand, opens SQLite read-only and reports sizes in bytes.
+
+```powershell
+.\HshDetectionEngin.Tools\Measure-EventDatabase.ps1 -DatabasePath 'D:\DetectionService\database\events.db'
+```
+
+The first rows give the physical main file and WAL sizes. The **Logical pages** row reports the SQLite snapshot size, including unused freelist pages in **UnusedBytes**. Each following row identifies a table or index, its allocated size, and the unused space inside its allocated pages. A large `InvocationLogs` row, for example, identifies the space attributable to invocation logs. Only schema names and sizes are printed.
+
+For rejected-plate storage, inspect the `RejectedPlateDetections` table and the `IX_RejectedPlate_*` indexes. The byte counts cover SQLite metadata. JPEGs occupy separate space in `media/rejected-plate-artifacts/`. After an archive deletion, freed SQLite pages can remain available for reuse inside the main file until database maintenance reclaims them. The file, logical-page and per-object rows are different views of the same storage. Use the per-object rows when comparing space by table or index.
+
+The script uses the Windows SQLite engine's aggregate `dbstat` inspection. Reading a multi-gigabyte file can compete with ingestion for disk I/O and delay WAL checkpoints for the duration of the snapshot. Use a consistent backup or run it during a quiet period. For a closed, static SQLite backup with no accompanying WAL or rollback journal, add `-ImmutableBackup` to skip locking and sidecar creation. The file sizes are sampled separately and can change on an active service.
+
+### Detection delivery timings
+
+The .NET meter `HshDetectionService.Events` emits histogram measurements in milliseconds. Use a .NET metrics collector on the service process while reproducing a delay. For example, with `dotnet-counters` installed, run the following command and substitute the service process ID.
+
+```powershell
+dotnet-counters monitor --process-id <PID> --counters HshDetectionService.Events
+```
+
+| Histogram | Interval |
+| --- | --- |
+| `event.queue.duration` | Time waiting to process a detection batch |
+| `event.record.duration` | Time to persist the detection record |
+| `event.artifact.duration` | Time to prepare and persist the image artifacts |
+| `event.history.send.duration` | Time spent sending the live history notification from the service |
+
+In the panel tab's browser console, the expression below returns the latest estimated delay from the observation time (`occurredAtUtc`) to the live browser callback, in milliseconds. For a scenario, this starts at the latest contributing observation. It includes queue time and requires synchronized browser and service clocks. The panel retains one measurement and excludes replay and image updates.
+
+```javascript
+performance.getEntriesByName('detection-history-receipt', 'mark').at(-1)?.detail.estimatedLatencyMs
+```
+
+### Automated maintenance checks
+
 `tests/ScenarioFlow --database-maintenance` exercises NONE conversion, incremental reclamation with an open application connection, retained rows and foreign keys, SQLite integrity, concurrent reads, blocked writers, pinned WAL readers, cancellation inside VACUUM and between incremental batches, resumption, thresholds, missing files, asynchronous HTTP start/status/cancel, settings conflicts, scheduled execution and persistence across restarts. All fixtures use disposable databases, not the installed service's files.

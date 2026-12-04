@@ -24,8 +24,9 @@
 - حالت Tracking/بافر تکمیل تشخیص در برنامهٔ Windows برای Face/Plate: تعریف تشخیص در تنظیمات عمومی دوربین، انتخاب مقصد هم‌نوع در task ROI، ظرفیت و حافظهٔ مستقل هر نوع، یک worker ناهمزمان SFace/OCR برای هر دوربین، حفظ فریم/زمان نمونه، retry/TTL/cache و پنجرهٔ وضعیت بافر. تنظیمات قدیمی Inline می‌مانند. صف، تنظیمات Windows، runtime با منبع مصنوعی و recognizerهای package‌شده پیش‌تر آزموده شده‌اند؛ benchmark و ارزیابی کیفیت روی دوربین واقعی همچنان لازم است.
 - solution شامل UI، Engine، Abstractions، Identity، Plate، Face، Palm، Licensing، Service، LicenseRequest و LicenseIssuer است.
 - چنددوربینه، RTSP/Webcam/file، reconnect، newest-frame capture، ROI چندضلعی و Motion Gate.
-- Plate با YOLO، OCR ایرانی، tracker، overlay و history.
-- Plate با detector و OCR مستقل: مدل کادر از `ModelFile` و مدل OCR از `CharacterModelFile` انتخاب می‌شود. مدل‌های OCR با manifest استاندارد `.ocr.json` در catalog مشترک وب و WinForms ثبت می‌شوند و CRNN، CNN و YOLO character به خروجی `PlateOcrResult` مشترک normalize می‌شوند.
+- ماژول پلاک مدل‌های SH برای تشخیص کادر، OCR فارسی و OCR لاتین را پشتیبانی می‌کند. مدل ترکیبی ابتدا حروف خودش را می‌خواند و در صورت نیاز از OCR انتخاب‌شده کمک می‌گیرد. [مدل‌ها و قالب‌های معتبر](../HshDetectionEngin.Plate/README.md)
+- OCR تکمیلی به‌طور پیش‌فرض در مسیر مستقیم و صف پلاک فعال است. فریم‌های تازهٔ یک ردیابی می‌توانند نویسه‌های جاافتاده یا ضعیف را تکمیل کنند. در حالت تک‌فریم، میانگین برای متن کامل و معتبر ملاک است. [تنظیمات OCR](CONFIGURATION.md)
+- سرویس برای پلاک‌های ردشده بایگانی مستقل دارد. در بخش «تشخیص نادرست» پنل وب می‌توان نتیجهٔ OCR و تصاویر همان مشاهده را دید و کل بایگانی یا یک بازهٔ زمانی را حذف کرد. تصویرهای تاریخچه پس از آماده‌شدن به همان رخداد اضافه می‌شوند. انتخاب پوستهٔ روشن یا تیرهٔ پنل نیز در مرورگر ذخیره می‌شود. [راهنمای پنل](../DetectionManagerUi/README.md) و [قرارداد رویداد](service/07-DETECTION-EVENT-CONTRACT.md)
 - Face با YuNet، IoU tracking، preprocessing مستقل، SFace اختیاری و FaceDatabase؛ Unknownهای runtime به‌صورت افراد `Unknown #NNNN` با crop و embedding در database دائمی ذخیره می‌شوند و برای هر نفر حداکثر ۱۰ نمونه ثبت می‌شود.
 - Face database پیشرفته با SQLite، ذخیرهٔ BLOB تصویر crop‌شده و embedding، تاریخ ایجاد، `PersonNumber` مشترک، سقف 10 نمونه برای هر نفر، گرید تصویری، ورود پوشه‌ای، بررسی تشابه، ادغام اشخاص و export تصاویر جفت‌شده/گزارش CSV.
 - Identity database مرکزی با `People`، `PersonPlates`، `FaceSamples` و `PalmSamples`؛ هر شخص یک `PersonId` مشترک دارد و فرم Windows تب‌های مشخصات، پلاک، چهره و کف دست را مدیریت می‌کند.
@@ -79,7 +80,7 @@
 
 ## محدودیت‌ها و backlog آگاهانه
 
-- حالت TrackAndQueue فعلاً فقط در میزبان Windows فعال است. پشتیبانی API/UI وب و مصرف completion با قرارداد source/artifact سرویس هنوز انجام نشده است؛ Service بدون opt-in این حالت را start نمی‌کند. قرارداد مشترک و معیار ادامهٔ توسعه در [ARCHITECTURE.md](ARCHITECTURE.md) است.
+- اجرای `TrackAndQueue` فعلاً مخصوص میزبان Windows است. وب می‌تواند گزینهٔ OCR تکمیلیِ تعریف‌های پلاک موجود را ذخیره کند. سرویس برای اجرا از مسیر مستقیم استفاده می‌کند و راه‌اندازی دوربین با صف فعال را نمی‌پذیرد. [معماری اجرای صف](ARCHITECTURE.md)
 - `CameraPipelineCoordinator` برای هر ROI فعال فهرست pipeline مستقل می‌سازد و آن‌ها را طبق `NamedRoi.Processing` اجرا می‌کند؛ `CameraRuntime` capture، Motion، lifecycle و policy خروجی را نگه می‌دارد.
 - history تازهٔ Runtime محدود به ۱۵ رخداد در حافظه است؛ اما پنل Windows برای بازسازی
   از رکوردهای نهایی Event Store استفاده می‌کند و staging را کنار می‌گذارد. حذف تاریخچه

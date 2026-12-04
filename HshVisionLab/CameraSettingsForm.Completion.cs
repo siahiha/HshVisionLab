@@ -54,7 +54,7 @@ public sealed partial class CameraSettingsForm
     {
         bool inline = (_completionMode.SelectedItem as ExecutionChoice)?.Value != "TrackAndQueue";
         _completionDestination.Enabled = !inline;
-        foreach (Control control in new Control[] { _chkCharacterRecognition, _cmbCharacterModel, _numCharacterConfidence, _numCharacterMaxFps,
+        foreach (Control control in new Control[] { _chkCharacterRecognition, _chkSupplementaryOcr, _cmbCharacterModel, _numCharacterConfidence, _numCharacterMaxFps,
             _chkFaceRecognition, _cmbFaceRecognitionModel, _numFaceRecognitionThreshold, _numFaceUnknownMatch }) control.Enabled = inline;
         _processingToolTip.SetToolTip(_completionDestination, UiLocalization.T("Add recognition destinations in the General tab."));
     }
@@ -136,6 +136,7 @@ public sealed partial class CameraSettingsForm
         kind.SelectedItem = (existing?.Kind ?? AnalysisKind.Face).ToString();
         kind.Enabled = existing is null;
         var enabled = new CheckBox { Checked = existing?.Enabled ?? true };
+        var supplementaryOcr = new CheckBox { Checked = existing?.SupplementaryOcr ?? true };
         var model = ConfigureCombo(new ComboBox());
         var confidence = ConfigureNumber(new NumericUpDown(), .01m, 1m, .01m, 2);
         confidence.Value = (decimal)(existing?.Confidence ?? .40f);
@@ -143,25 +144,29 @@ public sealed partial class CameraSettingsForm
         unknown.Value = (decimal)(existing?.UnknownMatchThreshold ?? .35f);
         var threads = ConfigureNumber(new NumericUpDown(), 1, 16, 1, 0);
         threads.Value = existing?.Threads ?? 1;
-        void ReloadModels()
-        {
-            string? selected = existing?.ModelFile;
-            model.Items.Clear();
-            var source = kind.SelectedItem?.ToString() == "Face" ? _cmbFaceRecognitionModel : _cmbCharacterModel;
-            model.Items.AddRange(source.Items.Cast<object>().ToArray());
-            model.SelectedItem = model.Items.Cast<object>().FirstOrDefault(m => m.ToString() == selected);
-            if (model.SelectedIndex < 0 && model.Items.Count > 0) model.SelectedIndex = 0;
-            unknown.Enabled = kind.SelectedItem?.ToString() == "Face";
-        }
-        kind.SelectedIndexChanged += (_, _) => ReloadModels();
-        ReloadModels();
         AddEditorRow(table, "Name", name);
         AddEditorRow(table, "Sample type", kind);
         AddEditorRow(table, "Enabled", enabled);
         AddEditorRow(table, "Recognition model", model);
+        var supplementaryLabel = AddEditorRow(table, "Supplementary OCR", supplementaryOcr);
         AddEditorRow(table, "Acceptance threshold", confidence);
         AddEditorRow(table, "Unknown-person match threshold", unknown);
         AddEditorRow(table, "Threads (ONNX Runtime IntraOp)", threads);
+        void ReloadModels()
+        {
+            string? selected = existing?.ModelFile;
+            model.Items.Clear();
+            bool plate = kind.SelectedItem?.ToString() == "Plate";
+            var source = plate ? _cmbCharacterModel : _cmbFaceRecognitionModel;
+            model.Items.AddRange(source.Items.Cast<object>().ToArray());
+            model.SelectedItem = model.Items.Cast<object>().FirstOrDefault(m => m.ToString() == selected);
+            if (model.SelectedIndex < 0 && model.Items.Count > 0) model.SelectedIndex = 0;
+            unknown.Enabled = !plate;
+            supplementaryOcr.Visible = plate;
+            supplementaryLabel.Visible = plate;
+        }
+        kind.SelectedIndexChanged += (_, _) => ReloadModels();
+        ReloadModels();
         save.Click += (_, _) =>
         {
             if (string.IsNullOrWhiteSpace(name.Text) || model.SelectedItem is null)
@@ -173,6 +178,7 @@ public sealed partial class CameraSettingsForm
             definition.Name = name.Text.Trim();
             definition.Kind = kind.SelectedItem?.ToString() == "Face" ? AnalysisKind.Face : AnalysisKind.Plate;
             definition.Enabled = enabled.Checked;
+            if (definition.Kind == AnalysisKind.Plate) definition.SupplementaryOcr = supplementaryOcr.Checked;
             definition.ModelFile = model.SelectedItem.ToString()!;
             definition.Confidence = (float)confidence.Value;
             definition.UnknownMatchThreshold = (float)unknown.Value;
@@ -239,13 +245,15 @@ public sealed partial class CameraSettingsForm
         form.AcceptButton = save; form.CancelButton = cancel;
         return form;
     }
-    private static void AddEditorRow(TableLayoutPanel table, string label, Control value)
+    private static Label AddEditorRow(TableLayoutPanel table, string label, Control value)
     {
         int row = table.RowCount++;
         table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        table.Controls.Add(new Label { Text = label, AutoSize = true, Margin = new Padding(4, 10, 8, 8) }, 0, row);
+        var caption = new Label { Text = label, AutoSize = true, Margin = new Padding(4, 10, 8, 8) };
+        table.Controls.Add(caption, 0, row);
         value.Dock = DockStyle.Top; value.Margin = new Padding(4, 6, 4, 6);
         table.Controls.Add(value, 1, row);
+        return caption;
     }
     private void ValidateCompletionModels()
     {

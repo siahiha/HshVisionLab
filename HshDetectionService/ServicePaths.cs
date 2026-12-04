@@ -17,6 +17,7 @@ public sealed class ServicePaths
         LicenseDirectory = Path.Combine(Root, "license");
         MediaDirectory = Path.Combine(Root, "media");
         ArtifactDirectory = Path.Combine(MediaDirectory, "event-artifacts");
+        RejectedPlateArtifactDirectory = Path.Combine(MediaDirectory, "rejected-plate-artifacts");
         LogDirectory = Path.Combine(Root, "logs");
     }
 
@@ -28,6 +29,7 @@ public sealed class ServicePaths
     public string LicenseDirectory { get; }
     public string MediaDirectory { get; }
     public string ArtifactDirectory { get; }
+    public string RejectedPlateArtifactDirectory { get; }
     public string LogDirectory { get; }
     public string DetectionSettingsPath => Path.Combine(ConfigDirectory, "settings.json");
     public string ServiceSettingsPath => Path.Combine(ConfigDirectory, "service-settings.json");
@@ -42,7 +44,7 @@ public sealed class ServicePaths
         foreach (string path in new[]
         {
             Root, ConfigDirectory, DatabaseDirectory, BackupDirectory, ModelDirectory,
-            LicenseDirectory, MediaDirectory, ArtifactDirectory, LogDirectory
+            LicenseDirectory, MediaDirectory, ArtifactDirectory, RejectedPlateArtifactDirectory, LogDirectory
         })
             Directory.CreateDirectory(path);
     }

@@ -11,8 +11,11 @@ internal sealed class TrackingCompletionWorker : IDisposable
     {
         public int Observations, Attempts;
         public DateTime LastSeen, LastEnqueued, LastAttempt, CompletedAt;
-        public bool InFlight;
+        public bool InFlight, Settling;
         public AnalysisDetection? DisplayResult;
+        public ITrackRecognitionSession? RecognitionSession;
+        public long? LastQueuedSequence, FirstReadSequence;
+        public bool SawAnotherFrame, CompletedRejected;
     }
     private sealed class Bucket
     {
@@ -32,6 +35,7 @@ internal sealed class TrackingCompletionWorker : IDisposable
         public Mat Frame => Snapshot.Frame;
         public required DateTime ObservedAt;
         public required long Sequence, Epoch, Bytes;
+        public TrackRecognitionRead? WaitingRead;
         public void Dispose() { Snapshot.Release(); Crop.Dispose(); }
     }
     private sealed class SharedFrame
@@ -138,7 +142,7 @@ internal sealed class TrackingCompletionWorker : IDisposable
                 {
                     // Keep bookkeeping bounded too; never erase a live completion cache to make room.
                     if (bucket.Tracks.Count >= Math.Max(128, bucket.Settings.Capacity * 16)) { bucket.Dropped++; continue; }
-                    bucket.Tracks[key] = state = new TrackState();
+                    bucket.Tracks[key] = state = new TrackState { RecognitionSession = _recognizers[definitionId].CreateTrackSession() };
                 }
                 state.LastSeen = now;
                 state.Observations++;
@@ -148,17 +152,51 @@ internal sealed class TrackingCompletionWorker : IDisposable
                     if (settings.RefreshIntervalMs == 0 || (now - state.CompletedAt).TotalMilliseconds < settings.RefreshIntervalMs) continue;
                     state.CompletedAt = default;
                     state.Attempts = 0;
+                    state.FirstReadSequence = null;
+                    state.SawAnotherFrame = false;
+                    state.RecognitionSession = _recognizers[definitionId].CreateTrackSession();
                 }
-                if (state.Observations < settings.MinTrackObservations || state.Attempts >= settings.MaxAttemptsPerTrack ||
-                    (now - state.LastEnqueued).TotalMilliseconds < settings.MinEnqueueIntervalMs ||
-                    (now - state.LastAttempt).TotalMilliseconds < settings.RetryDelayMs) continue;
+                bool supplemental = state.RecognitionSession is not null;
+                bool withinSamplingInterval = (now - state.LastEnqueued).TotalMilliseconds < settings.MinEnqueueIntervalMs ||
+                    (now - state.LastAttempt).TotalMilliseconds < settings.RetryDelayMs;
+                if (state.Observations < settings.MinTrackObservations ||
+                    !supplemental && (state.Attempts >= settings.MaxAttemptsPerTrack || withinSamplingInterval)) continue;
                 Rectangle bounds = Rectangle.Intersect(detection.Bounds, new Rectangle(Point.Empty, frame.Size));
                 if (bounds.Width < 1 || bounds.Height < 1 || (now - observedAt).TotalMilliseconds >= settings.MaxSampleAgeMs) continue;
-                long bytes = (long)frame.Step * frame.Rows + (long)bounds.Width * bounds.Height * frame.ElementSize;
-                if (bytes > settings.MaxMemoryBytes) { bucket.Dropped++; continue; }
                 var existing = bucket.Pending.First;
                 while (existing is not null && existing.Value.Key != key) existing = existing.Next;
-                if (existing is not null && existing.Value.Detection.Confidence > detection.Confidence) continue;
+                if (state.Settling) continue;
+                if (existing?.Value.WaitingRead is not null &&
+                    (now - existing.Value.ObservedAt).TotalMilliseconds >= settings.MaxSampleAgeMs) continue;
+                if (supplemental && existing is null && !state.InFlight && state.FirstReadSequence.HasValue &&
+                    (now - state.LastAttempt).TotalMilliseconds >= settings.MaxSampleAgeMs)
+                {
+                    // Its held frame was evicted. Unpublished evidence cannot outlive the sample budget.
+                    state.FirstReadSequence = null;
+                    state.SawAnotherFrame = false;
+                    state.RecognitionSession = _recognizers[definitionId].CreateTrackSession();
+                }
+                long? firstSequence = state.FirstReadSequence ?? existing?.Value.Sequence;
+                if (supplemental && firstSequence is long first && sequence > first)
+                    state.SawAnotherFrame = true;
+                if (state.Attempts >= settings.MaxAttemptsPerTrack ||
+                    supplemental && state.LastQueuedSequence is long previous && sequence <= previous) continue;
+                // A waiting track can keep its next fresh observation immediately. Its
+                // worker-side interval still limits the number of OCR inferences.
+                if (firstSequence is null && withinSamplingInterval) continue;
+                long bytes = (long)frame.Step * frame.Rows + (long)bounds.Width * bounds.Height * frame.ElementSize;
+                if (bytes > settings.MaxMemoryBytes) { bucket.Dropped++; continue; }
+                // If the worker is busy with other tracks, keep a second distinct observation
+                // while the first one still awaits inference. Both consume normal queue capacity.
+                if (supplemental && state.FirstReadSequence is null && existing is not null &&
+                    bucket.Pending.Count < settings.Capacity && bucket.Memory + bytes <= settings.MaxMemoryBytes &&
+                    bucket.Pending.Count(w => w.Key == key) == 1)
+                    existing = null;
+                if (supplemental && existing?.Value.WaitingRead is not null &&
+                    state.LastAttempt.AddMilliseconds(Math.Max(settings.MinEnqueueIntervalMs, settings.RetryDelayMs)) >=
+                    observedAt.AddMilliseconds(settings.MaxSampleAgeMs)) continue;
+                if (existing is not null && (supplemental ? existing.Value.WaitingRead is null :
+                    existing.Value.Detection.Confidence > detection.Confidence)) continue;
                 if (existing is null)
                 {
                     while (bucket.Pending.Count >= settings.Capacity) Drop(bucket, bucket.Pending.First!, false);
@@ -196,6 +234,7 @@ internal sealed class TrackingCompletionWorker : IDisposable
                     else bucket.Pending.AddLast(work);
                     bucket.Memory += bytes;
                     state.LastEnqueued = now;
+                    state.LastQueuedSequence = sequence;
                     crop = null;
                 }
                 finally { crop?.Dispose(); }
@@ -224,6 +263,7 @@ internal sealed class TrackingCompletionWorker : IDisposable
             if (!bucket.Tracks.TryGetValue(key, out var state) || state.CompletedAt == default || state.DisplayResult is null) return detection;
             var metadata = new Dictionary<string, object?>(m);
             metadata["TrackingCompleted"] = true;
+            if (state.CompletedRejected) metadata["Accepted"] = false;
             return detection with { Label = state.DisplayResult.Label, Metadata = metadata };
         }
     }
@@ -232,9 +272,20 @@ internal sealed class TrackingCompletionWorker : IDisposable
         for (var node = bucket.Pending.First; node is not null;)
         {
             var next = node.Next;
-            if ((now - node.Value.ObservedAt).TotalMilliseconds >= bucket.Settings.MaxSampleAgeMs) Drop(bucket, node, true);
+            if (node.Value.WaitingRead is null && (now - node.Value.ObservedAt).TotalMilliseconds >= bucket.Settings.MaxSampleAgeMs)
+                Drop(bucket, node, true);
             node = next;
         }
+    }
+
+    private static bool IsReady(Work work, TrackState state, SampleBufferSettings settings, DateTime now)
+    {
+        if (work.WaitingRead is not null)
+            return (now - work.ObservedAt).TotalMilliseconds >= settings.MaxSampleAgeMs ||
+                state.SawAnotherFrame && state.Attempts >= settings.MaxAttemptsPerTrack;
+        int interval = state.RecognitionSession is null ? settings.RetryDelayMs :
+            Math.Max(settings.MinEnqueueIntervalMs, settings.RetryDelayMs);
+        return (now - state.LastAttempt).TotalMilliseconds >= interval;
     }
 
     private void Run()
@@ -243,6 +294,7 @@ internal sealed class TrackingCompletionWorker : IDisposable
         {
             Work? work = null;
             Bucket? chosen = null;
+            ITrackRecognitionSession? session = null;
             lock (_gate)
             {
                 if (_stopped) return;
@@ -251,16 +303,19 @@ internal sealed class TrackingCompletionWorker : IDisposable
                 {
                     int index = (_nextKind + offset) % buckets.Length;
                     var bucket = buckets[index];
-                    Expire(bucket, DateTime.UtcNow);
+                    DateTime now = DateTime.UtcNow;
+                    Expire(bucket, now);
                     var node = bucket.Pending.First;
                     for (var candidate = node; candidate is not null;)
                     {
                         var next = candidate.Next;
-                        if (bucket.Tracks[candidate.Value.Key].Attempts >= bucket.Settings.MaxAttemptsPerTrack) Drop(bucket, candidate, false);
+                        if (candidate.Value.WaitingRead is null &&
+                            bucket.Tracks[candidate.Value.Key].Attempts >= bucket.Settings.MaxAttemptsPerTrack)
+                            Drop(bucket, candidate, false);
                         candidate = next;
                     }
                     node = bucket.Pending.First;
-                    while (node is not null && (DateTime.UtcNow - bucket.Tracks[node.Value.Key].LastAttempt).TotalMilliseconds < bucket.Settings.RetryDelayMs) node = node.Next;
+                    while (node is not null && !IsReady(node.Value, bucket.Tracks[node.Value.Key], bucket.Settings, now)) node = node.Next;
                     if (node is null) continue;
                     work = node.Value;
                     _activeWork = work;
@@ -269,35 +324,72 @@ internal sealed class TrackingCompletionWorker : IDisposable
                     bucket.InFlight++;
                     var state = bucket.Tracks[work.Key];
                     state.InFlight = true;
-                    if (state.Attempts++ > 0) bucket.Retried++;
-                    state.LastAttempt = DateTime.UtcNow;
+                    state.Settling = work.WaitingRead is not null;
+                    session = state.RecognitionSession;
+                    if (work.WaitingRead is null)
+                    {
+                        if (session is not null) state.FirstReadSequence ??= work.Sequence;
+                        if (state.Attempts++ > 0) bucket.Retried++;
+                        state.LastAttempt = now;
+                    }
                     _nextKind = (index + 1) % buckets.Length;
                     break;
                 }
             }
             if (work is null || chosen is null) { _ready.WaitOne(100); continue; }
             var timer = Stopwatch.StartNew();
+            bool returnedToQueue = false;
             try
             {
-                var result = _recognizers[work.DefinitionId].Complete(work.Crop, work.Detection);
+                bool settling = work.WaitingRead is not null;
+                var read = work.WaitingRead ?? session?.Read(work.Crop, work.Detection);
+                var result = read?.Result ?? _recognizers[work.DefinitionId].Complete(work.Crop, work.Detection);
                 // Publication and epoch invalidation serialize; callbacks run without the queue lock.
                 lock (_publishGate)
                 {
                     bool eligible;
-                    lock (_gate) eligible = !_stopped && work.Epoch == _epoch && result is not null &&
-                        (DateTime.UtcNow - work.ObservedAt).TotalMilliseconds < chosen.Settings.MaxSampleAgeMs;
+                    lock (_gate)
+                    {
+                        eligible = !_stopped && work.Epoch == _epoch && result is not null &&
+                            (settling || (DateTime.UtcNow - work.ObservedAt).TotalMilliseconds < chosen.Settings.MaxSampleAgeMs);
+                        if (eligible && read is { AwaitNextFrame: true })
+                        {
+                            var state = chosen.Tracks[work.Key];
+                            if (settling)
+                            {
+                                // The original image/time belongs to the single-frame decision.
+                                if (!state.SawAnotherFrame) result = read.SingleFrameFallback ?? read.Result;
+                            }
+                            else if (!state.SawAnotherFrame || state.Attempts < chosen.Settings.MaxAttemptsPerTrack)
+                            {
+                                // An already queued successor owns its own source frame. Otherwise
+                                // put this sample back, charged against both queue limits, until
+                                // its deadline or replacement by a distinct frame of the same track.
+                                if (!chosen.Pending.Any(p => p.Key == work.Key))
+                                {
+                                    if (chosen.Pending.Count >= chosen.Settings.Capacity) Drop(chosen, chosen.Pending.First!, false);
+                                    work.WaitingRead = read;
+                                    chosen.Pending.AddLast(work);
+                                    returnedToQueue = true;
+                                }
+                                continue;
+                            }
+                        }
+                    }
                     if (eligible) result = _recognizers[work.DefinitionId].FinalizeResult(result!);
                     bool publish = false;
                     lock (_gate)
                     {
                         bool current = !_stopped && work.Epoch == _epoch;
-                        bool fresh = (DateTime.UtcNow - work.ObservedAt).TotalMilliseconds < chosen.Settings.MaxSampleAgeMs;
+                        bool fresh = settling || (DateTime.UtcNow - work.ObservedAt).TotalMilliseconds < chosen.Settings.MaxSampleAgeMs;
                         if (current && !fresh) chosen.Expired++;
                         if (current && fresh && result is not null)
                         {
                             var state = chosen.Tracks[work.Key];
                             state.CompletedAt = DateTime.UtcNow;
+                            state.CompletedRejected = result.Metadata?.GetValueOrDefault("Accepted") is false;
                             state.DisplayResult = result with { Metadata = null };
+                            state.RecognitionSession = null;
                             for (var node = chosen.Pending.First; node is not null;)
                             {
                                 var next = node.Next;
@@ -332,11 +424,11 @@ internal sealed class TrackingCompletionWorker : IDisposable
                 {
                     chosen.InFlight--;
                     _activeWork = null;
-                    chosen.Memory -= work.Bytes;
+                    if (!returnedToQueue) chosen.Memory -= work.Bytes;
                     chosen.LastMs = timer.Elapsed.TotalMilliseconds;
-                    if (chosen.Tracks.TryGetValue(work.Key, out var state)) state.InFlight = false;
+                    if (chosen.Tracks.TryGetValue(work.Key, out var state)) { state.InFlight = false; state.Settling = false; }
                 }
-                work.Dispose();
+                if (!returnedToQueue) work.Dispose();
             }
         }
     }

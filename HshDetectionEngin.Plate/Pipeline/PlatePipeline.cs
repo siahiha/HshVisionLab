@@ -8,14 +8,25 @@ namespace HshDetectionEngin.Plate;
 internal sealed class PlatePipeline : IProcessingPipeline
 {
     private sealed record CachedOcr(PlateOcrResult Result, long Timestamp);
+    private sealed class TrackRead
+    {
+        public readonly Guid Key = Guid.NewGuid();
+        public readonly PlateOcrSupplement Supplement = new();
+        public int Reads;
+        public PlateOcrResult? Last;
+        public bool AcceptSingleFrame;
+        public bool HasCompleted;
+    }
 
     private readonly PlateProcessingOptions _options;
     private readonly int _maxFps;
     private readonly bool _trackOnly;
     private readonly YoloDetector _plateDetector;
     private readonly IPlateTextRecognizer? _ocr;
-    private readonly PlateTracker _tracker = new();
+    private PlateTracker _tracker = new();
     private readonly Dictionary<int, CachedOcr> _ocrCache = [];
+    private readonly Dictionary<int, TrackRead> _trackReads = [];
+    private long _streamGeneration;
     private long _nextProcessTicks;
     private double _lastOcrInferenceMs;
 
@@ -59,7 +70,8 @@ internal sealed class PlatePipeline : IProcessingPipeline
         string ocrRuntimePath = SecureModelLoader.Materialize(ocrPath);
         try
         {
-            _ocr = PlateOcrRecognizerFactory.Create(ocrRuntimePath, ocrPath, threads, options.CharacterConfidence);
+            _ocr = PlateOcrRecognizerFactory.Create(ocrRuntimePath, ocrPath, threads, options.CharacterConfidence,
+                retainWeakEvidence: options.SupplementaryOcr);
         }
         finally
         {
@@ -70,6 +82,13 @@ internal sealed class PlatePipeline : IProcessingPipeline
     public PipelineResult Process(ProcessingContext context)
     {
         if (context.Image.IsEmpty) return new PipelineResult();
+        if (_streamGeneration != context.StreamGeneration)
+        {
+            _streamGeneration = context.StreamGeneration;
+            _tracker = new PlateTracker();
+            _ocrCache.Clear();
+            _trackReads.Clear();
+        }
         int fps = Math.Max(1, _maxFps);
         long now = Stopwatch.GetTimestamp();
         if (now < _nextProcessTicks) return new PipelineResult();
@@ -79,15 +98,19 @@ internal sealed class PlatePipeline : IProcessingPipeline
         // A combined model emits box and glyph scores in the same tensor.
         // Filtering glyphs with the box threshold can remove a required digit
         // even though the box itself confidently passes detection.
-        _plateDetector.UpdateThresholds(_options.Confidence, _options.NmsIoU,
-            !_trackOnly ? _options.CharacterConfidence : null);
+        bool supplementDetector = !_trackOnly && _ocr is null && _options.SupplementaryOcr && _plateDetector.HasCharacterClasses;
+        _plateDetector.UpdateThresholds(_options.Confidence, _options.NmsIoU, _trackOnly ? null :
+            supplementDetector ? Math.Min(.05f, _options.CharacterConfidence) : _options.CharacterConfidence);
         List<PlateDetection> detections = Deduplicate(_plateDetector.Detect(context.Image));
         _tracker.Update(detections, maxMisses: Math.Clamp(_options.TrackMaxMisses, 1, 60));
-        if (_ocrCache.Count > 0)
+        var tracks = _tracker.CurrentTracks;
+        if (_ocrCache.Count > 0 || _trackReads.Count > 0)
         {
-            HashSet<int> activeTracks = _tracker.CurrentTracks.Select(track => track.Id).ToHashSet();
+            HashSet<int> activeTracks = tracks.Select(track => track.Id).ToHashSet();
             foreach (int staleId in _ocrCache.Keys.Where(id => !activeTracks.Contains(id)).ToArray())
                 _ocrCache.Remove(staleId);
+            foreach (int staleId in _trackReads.Keys.Where(id => !activeTracks.Contains(id)).ToArray())
+                _trackReads.Remove(staleId);
         }
         List<PlateDetection> plates = detections.Where(d => PersianPlate.IsPlate(d.ClassId)).ToList();
         List<PlateDetection> detectedCharacters = detections.Where(d => !PersianPlate.IsPlate(d.ClassId)).ToList();
@@ -99,7 +122,10 @@ internal sealed class PlatePipeline : IProcessingPipeline
         {
             Rectangle bounds = ExpandBounds(plate, context.Image.Size);
             if (bounds.Width >= 12 && bounds.Height >= 6)
-                plateCrops.Add((plate, bounds, FindTrackId(plate)));
+            {
+                var match = tracks.FirstOrDefault(track => ReferenceEquals(track.Detection, plate));
+                plateCrops.Add((plate, bounds, match.Detection is null ? null : match.Id));
+            }
         }
 
         var results = new List<AnalysisDetection>(plateCrops.Count);
@@ -114,31 +140,43 @@ internal sealed class PlatePipeline : IProcessingPipeline
                 continue;
             }
             List<PlateDetection> inside = [];
+            List<PlateDetection>? detectorEvidence = null;
+            PlateReadFollowUp? followUp = null;
+            bool? supplementaryAccepted = null;
             IReadOnlyList<PlateOcrCharacter> recognizedCharacters = Array.Empty<PlateOcrCharacter>();
             // Prefer the combined model's existing frame output. When OCR is
             // available, weak/incomplete text goes straight to OCR rather than
             // spending another detector inference on a preprocessed crop.
             if (_plateDetector.HasCharacterClasses)
+            {
                 inside = _ocr is null
                     ? ReadCharacters(context.Image, item.Bounds, detectedCharacters)
                     : GetCharactersInside(detectedCharacters, item.Bounds.Left, item.Bounds.Top, item.Bounds.Right, item.Bounds.Bottom);
-            string text = BuildPlateText(inside);
+                if (supplementDetector)
+                {
+                    detectorEvidence = inside;
+                    inside = inside.Where(c => c.Score >= _options.CharacterConfidence).ToList();
+                }
+            }
+            string detectorText = BuildPlateText(inside);
+            string text = detectorText;
             bool reliableDetectorText = IsReliableDetectorText(inside, text, _options.CharacterConfidence);
             bool boxAccepted = item.Detection.Score >= _options.Confidence;
             bool usedOcr = _ocr is not null && boxAccepted && !reliableDetectorText;
             string? fallbackReason = usedOcr && _plateDetector.HasCharacterClasses
                 ? (text.Length < 8 ? "IncompleteOrLowConfidenceCharacters" : "InvalidTextFormat")
                 : null;
-            float recognitionConfidence = inside.Count > 0 ? inside.Average(character => character.Score) : 0;
+            float detectorConfidence = inside.Count > 0 ? inside.Average(character => character.Score) : 0;
+            float recognitionConfidence = detectorConfidence;
+            bool canAcceptText = true;
             bool recognitionFailed = false;
+            bool cachedOcr = false;
+            PlateOcrResult? read = null;
             if (usedOcr)
             {
                 try
                 {
-                    PlateOcrResult recognition = ReadOcr(context.Image, item.Bounds, item.TrackId, now);
-                    text = recognition.Text;
-                    recognitionConfidence = recognition.Confidence;
-                    recognizedCharacters = recognition.Characters;
+                    read = ReadOcr(context.Image, item.Bounds, item.TrackId, now, out cachedOcr);
                 }
                 catch
                 {
@@ -148,28 +186,38 @@ internal sealed class PlatePipeline : IProcessingPipeline
                 }
             }
 
-            bool validText = PersianPlate.IsValidIranianPlate(text);
-            string? rejectionReason = !boxAccepted ? "LowDetectionConfidence"
-                : recognitionFailed ? "RecognitionFailed"
-                : usedOcr && !(recognitionConfidence >= _options.CharacterConfidence) ? "LowRecognitionConfidence"
-                : !validText ? (text.Length < 8 ? "IncompleteText" : "InvalidTextFormat")
-                : null;
-            bool accepted = rejectionReason is null;
-            List<Dictionary<string, object?>> characterDetails = usedOcr
+            bool usesLatinAlphabet = usedOcr && _ocr!.UsesLatinAlphabet;
+            if (boxAccepted && _options.SupplementaryOcr && !recognitionFailed &&
+                (read is not null || _plateDetector.HasCharacterClasses))
+            {
+                read ??= DetectorRead(inside, detectorEvidence, item.Bounds);
+                read = ReviewRead(read, item.TrackId, cachedOcr, context.CanDeferPlateReads, usesLatinAlphabet, out followUp, out bool ready);
+                supplementaryAccepted = ready;
+            }
+            if (read is not null)
+            {
+                text = read.Text;
+                recognitionConfidence = read.Confidence;
+                canAcceptText = read.CanAcceptText;
+                recognizedCharacters = read.Characters;
+            }
+            string? textRejection = PlateTextValidation.GetTextRejectionReason(text,
+                read is not null ? recognizedCharacters.Count : inside.Count, usesLatinAlphabet, canAcceptText);
+            bool finiteScores = true;
+            recognitionConfidence = EvidenceConfidence(recognitionConfidence, ref finiteScores);
+            bool useDetectorFallback = usedOcr && text.Length == 0 && detectorText.Length > 0;
+            bool evidenceFromOcr = usedOcr && !useDetectorFallback;
+            bool useReadDetails = evidenceFromOcr || (read is not null && !usedOcr && (read.IsSupplemented || text != detectorText));
+            List<Dictionary<string, object?>> characterDetails = useReadDetails
                 ? recognizedCharacters.Select((character, index) => new Dictionary<string, object?>
                 {
                     ["index"] = index,
                     ["classId"] = null,
                     ["symbol"] = character.Symbol,
-                    ["confidence"] = character.Confidence,
+                    ["confidence"] = EvidenceConfidence(character.Confidence, ref finiteScores),
                     ["bounds"] = character.Bounds is RectangleF bounds
-                        ? new Dictionary<string, object?>
-                        {
-                            ["x"] = item.Bounds.Left + bounds.X + context.SourceBounds.X,
-                            ["y"] = item.Bounds.Top + bounds.Y + context.SourceBounds.Y,
-                            ["width"] = bounds.Width,
-                            ["height"] = bounds.Height
-                        }
+                        ? CharacterBounds(item.Bounds.Left + bounds.X + context.SourceBounds.X,
+                            item.Bounds.Top + bounds.Y + context.SourceBounds.Y, bounds.Width, bounds.Height)
                         : null
                 }).ToList()
                 : inside.Select((character, index) => new Dictionary<string, object?>
@@ -177,16 +225,24 @@ internal sealed class PlatePipeline : IProcessingPipeline
                     ["index"] = index,
                     ["classId"] = character.ClassId,
                     ["symbol"] = PersianPlate.CharOf(character.Label, character.ClassId),
-                    ["confidence"] = character.Score,
-                    ["bounds"] = new Dictionary<string, object?>
-                    {
-                        ["x"] = character.X + context.SourceBounds.X,
-                        ["y"] = character.Y + context.SourceBounds.Y,
-                        ["width"] = character.Width,
-                        ["height"] = character.Height
-                    }
+                    ["confidence"] = EvidenceConfidence(character.Score, ref finiteScores),
+                    ["bounds"] = CharacterBounds(character.X + context.SourceBounds.X, character.Y + context.SourceBounds.Y,
+                        character.Width, character.Height)
                 }).ToList();
 
+            string? rejectionReason = !boxAccepted ? "LowDetectionConfidence"
+                : recognitionFailed || !finiteScores || !float.IsFinite(_options.CharacterConfidence) ? "RecognitionFailed"
+                : usedOcr && recognitionConfidence < _options.CharacterConfidence ? "LowRecognitionConfidence"
+                : supplementaryAccepted == false && PlateTextValidation.IsValid(text, usesLatinAlphabet) ? "LowRecognitionConfidence"
+                : textRejection;
+            bool accepted = rejectionReason is null;
+            // A rejected read still owns its same-frame evidence. Apply the
+            // display fallback after validation so it cannot authorize a plate.
+            if (useDetectorFallback)
+            {
+                text = detectorText;
+                recognitionConfidence = EvidenceConfidence(detectorConfidence, ref finiteScores);
+            }
             results.Add(new AnalysisDetection(
                 AnalysisKind.Plate,
                 string.IsNullOrWhiteSpace(text) ? "Plate" : text,
@@ -197,31 +253,96 @@ internal sealed class PlatePipeline : IProcessingPipeline
                 {
                     ["Accepted"] = accepted,
                     ["RejectionReason"] = rejectionReason,
-                    ["TextValid"] = validText,
+                    ["PlateReadAttempted"] = !cachedOcr && (usedOcr || _plateDetector.HasCharacterClasses),
+                    ["TextValid"] = textRejection is null,
+                    ["PlateAlphabet"] = usesLatinAlphabet && evidenceFromOcr ? "latin_plate" : "persian_plate",
                     ["CharacterCount"] = text.Length,
                     ["CharacterThreshold"] = _options.CharacterConfidence,
                     ["PlateDetectorBounds"] = detectorBounds,
                     ["PlateText"] = text,
                     ["RecognitionConfidence"] = recognitionConfidence,
-                    ["RecognitionModel"] = Path.GetFileName(usedOcr ? _options.CharacterModelFile : _options.ModelFile),
-                    ["RecognitionSource"] = usedOcr ? (_plateDetector.HasCharacterClasses ? "OcrFallback" : "Ocr") : "Detector",
+                    ["RecognitionModel"] = Path.GetFileName(evidenceFromOcr ? _options.CharacterModelFile : _options.ModelFile),
+                    ["RecognitionSource"] = evidenceFromOcr ? (_plateDetector.HasCharacterClasses ? "OcrFallback" : "Ocr") : "Detector",
                     ["OcrFallbackReason"] = fallbackReason,
                     ["Threshold"] = _options.Confidence,
                     ["OverlayThreshold"] = _options.Confidence,
                     ["HasCharacterDetails"] = characterDetails.Count > 0,
                     ["Characters"] = characterDetails
-                }));
+                }) { PlateFollowUp = followUp });
         }
         return new PipelineResult { Detections = results };
     }
 
-    private PlateOcrResult ReadOcr(Mat image, Rectangle bounds, int? trackId, long now)
+    private static float EvidenceConfidence(float value, ref bool finiteScores)
     {
+        if (float.IsFinite(value)) return value;
+        finiteScores = false;
+        return 0f;
+    }
+
+    private static PlateOcrResult DetectorRead(List<PlateDetection> strong, List<PlateDetection>? all, Rectangle crop)
+    {
+        PlateOcrResult FromDetections(List<PlateDetection> glyphs)
+        {
+            string value = BuildPlateText(glyphs);
+            var characters = glyphs.Select(c => new PlateOcrCharacter(PersianPlate.CharOf(c.Label, c.ClassId), c.Score,
+                new RectangleF(c.X - crop.X, c.Y - crop.Y, c.Width, c.Height))).ToArray();
+            bool unknown = characters.Any(c => string.IsNullOrEmpty(c.Symbol));
+            float mean = characters.Length == 0 ? 0 : characters.Average(c => c.Confidence);
+            return new PlateOcrResult(value, mean, characters, !unknown) { EvidenceVeto = unknown };
+        }
+        var result = FromDetections(strong);
+        return all is { Count: 8 } && strong.Count < 8 ? result with { WeakEvidence = FromDetections(all) } : result;
+    }
+
+    private PlateOcrResult ReviewRead(PlateOcrResult raw, int? trackId, bool cached, bool canDefer, bool latin,
+        out PlateReadFollowUp? followUp, out bool ready)
+    {
+        followUp = null;
+        float threshold = _options.CharacterConfidence;
+        if (!canDefer || trackId is not int id)
+        {
+            var single = raw.SingleFrameCandidate(threshold, latin);
+            ready = single is not null;
+            return single ?? raw;
+        }
+        if (!_trackReads.TryGetValue(id, out TrackRead? track))
+            _trackReads[id] = track = new TrackRead();
+        if (!cached || track.Last is null)
+        {
+            var reviewed = track.Supplement.Observe(raw, threshold, latin);
+            track.Reads++;
+            var single = track.Reads == 1 && reviewed.SupplementState != PlateOcrSupplementState.Ready
+                ? raw.SingleFrameCandidate(threshold, latin) : null;
+            track.AcceptSingleFrame = single is not null;
+            track.Last = single is null ? reviewed : single with { SupplementState = PlateOcrSupplementState.Pending, CanAcceptText = false };
+        }
+        var last = track.Last;
+        ready = last.SupplementState == PlateOcrSupplementState.Ready;
+        track.HasCompleted |= ready;
+        followUp = new(track.Key, last.SupplementState == PlateOcrSupplementState.Pending, track.Reads == 1,
+            track.AcceptSingleFrame, track.HasCompleted && !ready);
+        return last;
+    }
+
+    private static Dictionary<string, object?>? CharacterBounds(float x, float y, float width, float height)
+    {
+        if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(width) || !float.IsFinite(height)) return null;
+        return new() { ["x"] = x, ["y"] = y, ["width"] = width, ["height"] = height };
+    }
+
+    private PlateOcrResult ReadOcr(Mat image, Rectangle bounds, int? trackId, long now, out bool cachedResult)
+    {
+        cachedResult = false;
         if (trackId is int id && _ocrCache.TryGetValue(id, out CachedOcr? cached))
         {
             int maxFps = Math.Max(0, _options.CharacterMaxFps);
             long interval = maxFps == 0 ? 0 : Math.Max(1, Stopwatch.Frequency / maxFps);
-            if (maxFps > 0 && now - cached.Timestamp < interval) return cached.Result;
+            if (maxFps > 0 && now - cached.Timestamp < interval)
+            {
+                cachedResult = true;
+                return cached.Result;
+            }
         }
         using var crop = new Mat(image, bounds);
         PlateOcrResult result = _ocr!.Read(crop);
@@ -251,17 +372,6 @@ internal sealed class PlatePipeline : IProcessingPipeline
         characters.All(character => float.IsFinite(character.Score) && character.Score >= threshold &&
             !string.IsNullOrEmpty(PersianPlate.CharOf(character.Label, character.ClassId)));
 
-    private int? FindTrackId(PlateDetection detection)
-    {
-        int id = -1; float best = .05f;
-        foreach (var track in _tracker.CurrentTracks)
-        {
-            float iou = IoU(track.Detection, detection);
-            if (iou > best) { best = iou; id = track.Id; }
-        }
-        return id >= 0 ? id : null;
-    }
-
     private static Rectangle ExpandBounds(PlateDetection plate, Size imageSize)
     {
         int mx = Math.Max(2, (int)(plate.Width * .05f));
@@ -284,12 +394,11 @@ internal sealed class PlatePipeline : IProcessingPipeline
     private static List<PlateDetection> GetCharactersInside(List<PlateDetection> chars, int x0, int y0, int x1, int y1) =>
         chars.Where(c => { float x = c.X + c.Width / 2f, y = c.Y + c.Height / 2f; return x >= x0 && x <= x1 && y >= y0 && y <= y1; }).ToList();
 
-    private static string BuildPlateText(List<PlateDetection> characters)
+    internal static string BuildPlateText(List<PlateDetection> characters)
     {
         if (characters.Count == 0) return string.Empty;
-        characters.Sort((a, b) => (b.X + b.Width / 2f).CompareTo(a.X + a.Width / 2f));
-        string raw = string.Concat(characters.Select(c => PersianPlate.CharOf(c.Label, c.ClassId)));
-        return string.IsNullOrWhiteSpace(raw) ? string.Empty : new string(raw.Reverse().ToArray());
+        characters.Sort((a, b) => (a.X + a.Width / 2f).CompareTo(b.X + b.Width / 2f));
+        return string.Concat(characters.Select(c => PersianPlate.CharOf(c.Label, c.ClassId)));
     }
 
     private static float IoU(PlateDetection a, PlateDetection b)
@@ -308,5 +417,6 @@ internal sealed class PlatePipeline : IProcessingPipeline
         _ocr?.Dispose();
         _plateDetector.Dispose();
         _ocrCache.Clear();
+        _trackReads.Clear();
     }
 }

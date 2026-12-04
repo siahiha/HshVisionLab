@@ -9,6 +9,20 @@ const { detectionSummaries, detectionPreviews, detectionPercent, detectionTimest
 const event = (components, artifacts = []) => ({ components, artifacts, source: {}, trigger: {}, occurredAtUtc: "2026-11-20T11:00:01Z" });
 const artifact = (type, id = type) => ({ type, artifactId: id, downloadUrl: `/artifacts/${id}` });
 
+test("rejected plate cards preserve raw partial OCR and explicitly show an empty read", () => {
+  const input = event({plate: { label: "PlateDetected", plateText: "", rejectionReason: "RecognitionFailed", recognitionConfidence: 0 }});
+  input.recordKind = "RejectedPlate";
+  const [unreadable] = detectionSummaries(input);
+  assert.equal(unreadable.value, "خوانده نشد");
+  assert.equal(unreadable.status, "متن خوانده نشد");
+  assert.equal(compactDetectionMetric(unreadable).value, "0%");
+  input.components.plate.plateText = " ۱۱۲? ";
+  input.components.plate.rejectionReason = "IncompleteText";
+  const [partial] = detectionSummaries(input);
+  assert.equal(partial.value, " ۱۱۲? ");
+  assert.equal(partial.status, "متن ناقص");
+});
+
 test("plate confidence, OCR confidence and supplementary color stay distinct", () => {
   const input = event({ plate: { plateText: "۱۲ب۳۴۵۶۷", confidence: .86, threshold: .55, trackId: 0,
     isValidIranianPlate: true, recognitionSource: "OcrFallback", recognitionConfidence: .63,
@@ -31,6 +45,14 @@ test("combined-model characters are not labelled OCR", () => {
   const [plate] = detectionSummaries(event({ plate: { confidence: .8, recognitionSource: "Detector", recognitionConfidence: .9 } }));
   assert.ok(plate.metrics.some(m => m.label === "اطمینان حروف" && m.value === "90%"));
   assert.ok(!plate.metrics.some(m => m.label === "اطمینان OCR"));
+});
+
+test("Latin plate display follows acceptance for the Latin model", () => {
+  const latinPlate = { plateText: "AB123CD", plateAlphabet: "latin_plate", isValidIranianPlate: false };
+  const [accepted] = detectionSummaries(event({ plate: { ...latinPlate, status: "Accepted" } }));
+  const [rejected] = detectionSummaries(event({ plate: { ...latinPlate, status: "Rejected" } }));
+  assert.equal(accepted.tone, "accepted");
+  assert.equal(rejected.tone, "rejected");
 });
 
 test("historical records do not invent missing recognition scores", () => {

@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Hand, ImageOff, UserRound } from "lucide-react";
 import { serviceUrl } from "./api";
+import { RejectedPlateImage } from "./RejectedPlateImage";
 import { compactDetectionMetric, detectionPreviews, detectionSummaries, detectionTimestamp, scenarioCardPresentation } from "./detectionPresentation";
 import type { ScenarioCardComponent, ScenarioCardPresentation } from "./detectionPresentation";
 import type { ClientSubscriptionProfile, DetectionEvent } from "./types";
@@ -40,7 +41,7 @@ function DetectionHoverDetails({ hovered, id, onEnter, onLeave }: {
     </div>
     {detectionSummaries(event).map(detail => <section className={`detection-hover-component ${detail.kind}`} key={detail.kind}>
       <div className="detected-component-heading"><b>{detail.label}</b>{detail.trackId !== undefined && <span dir="ltr">Track #{detail.trackId}</span>}</div>
-      <b className="detection-hover-value" translate="no" dir={detail.kind === "plate" ? "ltr" : "auto"}>{detail.value}</b>
+      <b className="detection-hover-value" translate={event.recordKind === "RejectedPlate" && !event.components.plate?.plateText ? "yes" : "no"} dir={detail.kind === "plate" ? "ltr" : "auto"}>{detail.value}</b>
       {detail.status && <span className={`detected-component-status ${detail.tone}`}>{detail.status}</span>}
       <dl className="detected-component-metrics">{detail.metrics.map(metric => <div key={metric.label}><dt>{metric.label}</dt><dd dir="auto">{metric.value}</dd></div>)}</dl>
       {detail.color && <div className="detected-component-color"><span>رنگ خودرو</span><b>{detail.color.swatch && <i style={{ backgroundColor: detail.color.swatch }} aria-hidden="true" />}{detail.color.value}</b>{detail.color.score && <small dir="ltr">{detail.color.score}</small>}{detail.color.reason && <span className="detection-hover-reason">{detail.color.reason}</span>}</div>}
@@ -116,12 +117,13 @@ export function DetectionHistoryCards({ events, profiles = [], onOpenEvent }: { 
             const metric = compactDetectionMetric(detail);
             return <div className={`detected-compact-component ${detail.kind}`} key={detail.kind}>
               <div className={`detected-compact-image ${detail.kind}`}>
-                {preview ? <img src={serviceUrl(preview.artifact.downloadUrl)} alt={preview.label} loading="lazy" decoding="async" />
+                {preview && event.recordKind === "RejectedPlate" ? <RejectedPlateImage eventId={event.eventId} image={preview.artifact} label={preview.label} />
+                  : preview ? <img src={serviceUrl(preview.artifact.downloadUrl)} alt={preview.label} loading="lazy" decoding="async" />
                   : detail.kind === "face" ? <UserRound size={22} /> : detail.kind === "palm" ? <Hand size={22} /> : <ImageOff size={22} />}
               </div>
               <div className="detected-compact-result">
                 <span className="detected-compact-kind">{detail.label}</span>
-                <b className="detected-compact-value" translate="no" dir={detail.kind === "plate" ? "ltr" : "auto"}>{detail.value}</b>
+                <b className="detected-compact-value" translate={event.recordKind === "RejectedPlate" && !event.components.plate?.plateText ? "yes" : "no"} dir={detail.kind === "plate" ? "ltr" : "auto"}>{detail.value}</b>
                 <span className="detected-compact-confidence"><span>{metric.label}</span><b dir="ltr">{metric.value}</b></span>
               </div>
             </div>;

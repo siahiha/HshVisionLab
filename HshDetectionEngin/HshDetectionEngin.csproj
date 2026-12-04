@@ -10,6 +10,7 @@
     <AssemblyName>HshDetectionEngin</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="ScenarioFlow" />
     <ProjectReference Include="..\HshDetectionEngin.Abstractions\HshDetectionEngin.Abstractions.csproj" />
     <ProjectReference Include="..\HshDetectionEngin.Licensing\HshDetectionEngin.Licensing.csproj" />
     <PackageReference Include="Emgu.CV" Version="4.13.0.5924" />

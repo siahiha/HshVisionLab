@@ -242,31 +242,34 @@ POST   /api/v1/webhooks/dead-letter/{deliveryId}/retry
 ```text
 GET /api/v1/events
 GET /api/v1/events/{eventId}
-GET /api/v1/events/{eventId}/image
-GET /api/v1/events/gaps
-GET /api/v1/events/export
 GET /api/v1/events/{eventId}/artifacts
 GET /api/v1/events/{eventId}/artifacts/{artifactId}
+DELETE /api/v1/events/{eventId}
 DELETE /api/v1/events?fromUtc=...&toUtc=...
+POST /api/v1/event-deletions
+GET /api/v1/event-deletions/{id}
+POST /api/v1/event-deletions/{id}/cancel
 ```
 
-پارامترهای query:
+`GET /api/v1/events` به‌طور پیش‌فرض ۲۰۰ رکورد اخیر را برمی‌گرداند. `limit` از ۱ تا ۲۰۰۰ است. با `afterSequence`، خواندن از بعدِ شمارهٔ داده‌شده آغاز می‌شود. فیلترهای تاریخچه شامل `cameraId`، `scenario`، `recordKind`، `scenarioId`، `triggerId`، `taskId`، `fromUtc` و `toUtc` هستند. مصرف‌کننده‌ای که سیاست تحویل کلاینت می‌خواهد می‌تواند `clientProfiles` یا تنظیمات `clientMode`، modality، محدودهٔ دوربین و ROI و cooldown را بفرستد.
 
-- `afterSequence`
-- `beforeSequence`
-- `fromUtc` و `toUtc`
-- `cameraId`
-- `taskId`
-- `kind`
-- `label`
-- `minimumConfidence`
-- `pageSize`
+`DELETE /api/v1/events` رکوردهای تاریخچهٔ اصلی را طبق فیلترهای درخواست حذف می‌کند و `deletedCount` را برمی‌گرداند. درخواست بدون فیلتر کل تاریخچهٔ اصلی را انتخاب می‌کند. تاریخ‌ها باید ISO-8601 باشند. برای حذف ناهمزمان، کلاینت می‌تواند درخواست را به `POST /api/v1/event-deletions` بفرستد و پیشرفت را با شناسهٔ عملیات بخواند.
 
-برای مصرف زنده، Hub فعال رخداد:
+### آرشیو خوانش‌های ردشدهٔ پلاک
 
-در implementation فعلی endpointهای `/api/v1/events/{eventId}/image`، `/api/v1/events/gaps` و `/api/v1/events/export` وجود ندارند. Queryهای واقعی شامل `afterSequence`، `limit`، `cameraId`، `scenario`، `fromUtc` و `toUtc` هستند. پارامترهای `clientMode`، `faceRequired`، `plateRequired`، `palmRequired`، `includeFace`، `includePlate`، `includePalm`، `includeUnknownFace`، `includeUnknownPalm`، `windowMs`، `clientCooldownSeconds`، `clientCameraIds` و `clientRoiIds` فقط برای مصرف‌کننده‌ای هستند که عمداً Event API را با subscription تحویل کلاینت صدا می‌زند؛ UI عمومی این فیلترها را ارسال نمی‌کند.
+| عملیات | مسیر | پاسخ |
+| --- | --- | --- |
+| فهرست | `GET /api/v1/rejected-plates?limit=50&beforeSequence=...` | آرایهٔ رکوردها به‌ترتیب نزولی با شمارهٔ مستقل آرشیو. `limit` پیش‌فرض ۵۰ و بازهٔ آن ۱ تا ۲۰۰ است. برای صفحهٔ بعد، شمارهٔ آخرین ردیف را بفرستید. |
+| جزئیات | `GET /api/v1/rejected-plates/{eventId}` | رکورد و فهرست `artifacts` یا `404` |
+| تصویر | `GET /api/v1/rejected-plates/{eventId}/artifacts/{artifactId}` | فایل تصویر همان رکورد یا `404`. کلاینت می‌تواند از `downloadUrl` توصیفگر استفاده کند. |
+| حذف تکی | `DELETE /api/v1/rejected-plates/{eventId}` | حذف عکس‌ها و رکورد با پاسخ `204`، شناسهٔ ناموجود با `404` |
+| حذف گروهی | `POST /api/v1/rejected-plates/deletions` | `202` با وضعیت عملیات و آدرس پیگیری در هدر `Location` |
 
-`DELETE /api/v1/events` تاریخچه را حذف می‌کند. اگر هر دو پارامتر `fromUtc` و `toUtc` خالی باشند، همهٔ رخدادها حذف می‌شوند؛ در غیر این صورت بازهٔ زمانی انتخاب‌شده حذف می‌شود. `fromUtc` و `toUtc` باید timestamp معتبر ISO-8601 باشند. پوشهٔ artifact هر رخداد نیز پس از حذف رکورد پاک می‌شود و پاسخ شامل `deletedCount` است.
+برای کل آرشیو بدنهٔ `{"scope":"all"}` را بفرستید. برای بازه، `scope` برابر `range` است و هر دو فیلد `fromUtc` و `toUtc` باید زمان ISO-8601 با منطقهٔ زمانی باشند. هر دو مرز در مقایسه با زمان **اولین مشاهده** لحاظ می‌شوند. سرویس در آغاز آخرین شمارهٔ موجود را ثبت می‌کند. رکوردهایی که بعداً ایجاد شوند حفظ می‌شوند. ارسال مجدد همان `operationId` اختیاری (GUID) و همان درخواست، تا زمانی که وضعیت عملیات در حافظه است، وضعیت همان عملیات را برمی‌گرداند. بدنهٔ نامعتبر `400` و تداخل با حذف درحال‌اجرا یا استفادهٔ متفاوت از همان شناسه `409` می‌دهد. حذف گروهی هر دو آرشیو از یک worker استفاده می‌کند.
+
+وضعیت با `GET /api/v1/event-deletions/{id}` و لغو با `POST /api/v1/event-deletions/{id}/cancel` در دسترس است. لغو، رکوردها و تصاویری را که پیش‌تر حذف شده‌اند بازیابی نمی‌کند. برای ثبت زنده و دریافت تصاویر تکمیل‌شدهٔ آرشیو، پنل از `SubscribeHistory` و پیام `rejectedPlate` استفاده می‌کند. برای همگام‌سازی پس از قطع اتصال، فهرست را دوباره از REST بخوانید.
+
+Hub رخدادهای سرویس در این مسیر است.
 
 ```text
 /hubs/detections
@@ -346,6 +349,10 @@ resize و هر ۱۰ ثانیه برای heartbeat می‌فرستد. پاسخ `2
 endpointهای `/api/v1/associations` در نسخهٔ فعلی پیاده‌سازی نشده‌اند و نباید توسط client فراخوانی شوند؛ client باید eventهای `PlateOnly`، `FaceRecognition` یا `PlateFaceAssociation` را از Event API/SignalR مصرف کند.
 
 ## 12. امنیت
+
+در نسخهٔ فعلی، middleware سرویس روی API، تصاویر آرشیو، حذف و Hub یک کنترل مشترک اعمال می‌کند. درخواست با هدر معتبر `X-Hsh-Api-Key` مجاز است. اتصال loopback با `security.allowLoopbackWithoutApiKey=true` (پیش‌فرض) نیز مجاز است. درخواست غیرمجاز `401` می‌گیرد. مسیرهای `/health` از این بررسی مستثنا هستند.
+
+موارد زیر الزامات طراحی دسترسی نقش‌محورند.
 
 - endpoint مدیریتی loopback با Windows Integrated Authentication یا token نصب‌شدهٔ محلی محافظت شود.
 - دسترسی remote فقط با HTTPS و bearer token/role انجام شود.

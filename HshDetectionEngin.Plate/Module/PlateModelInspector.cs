@@ -41,8 +41,15 @@ public static class PlateModelInspector
         if (string.IsNullOrWhiteSpace(name)) name = "best.onnx";
 
         // EOS_IDR is a fixed 640x640 export; its name does not encode the size.
-        if (string.Equals(Path.GetFileNameWithoutExtension(name), "EOS_IDR", StringComparison.OrdinalIgnoreCase))
+        string stem = Path.GetFileNameWithoutExtension(name);
+        if (string.Equals(stem, "EOS_IDR", StringComparison.OrdinalIgnoreCase))
             return [640];
+
+        // The existing input-size picker stores a scalar. For the fixed
+        // 416x352 Satpa model this displays the width, while inference reads
+        // both dimensions from the model.
+        if (string.Equals(stem, "SH_plate_106_108", StringComparison.OrdinalIgnoreCase))
+            return [416];
 
         if (Cache.TryGetValue(name, out Lazy<int[]>? cached) && cached.IsValueCreated)
         {
@@ -55,7 +62,6 @@ public static class PlateModelInspector
         // is declared, expose the stride-aligned dynamic choices. This is
         // safe for YOLO dynamic-input exports and avoids opening a large model
         // session from an HTTP request.
-        string stem = Path.GetFileNameWithoutExtension(name);
         foreach (string token in stem.Split('_', '-', StringSplitOptions.RemoveEmptyEntries))
         {
             if (!int.TryParse(token, out int size) || size < 32 || size > 2048 || size % 32 != 0) continue;
@@ -92,6 +98,9 @@ public static class PlateModelInspector
             var input = session.InputMetadata.Values.FirstOrDefault();
             if (input is null || input.Dimensions.Length < 4)
                 return [];
+
+            if (YoloDetector.GetFixedStretchInputSize(session, input) is { } nativeSize)
+                return [nativeSize.Width];
 
             var dimensions = input.Dimensions;
             int height = dimensions[^2];

@@ -13,6 +13,7 @@ public sealed class PlateProcessingOptions
     public float NmsIoU { get; set; } = 0.45f;
     /// <summary>Enables OCR for box-only models, or as fallback when a combined model cannot read reliable plate text.</summary>
     public bool CharacterRecognitionEnabled { get; set; } = false;
+    public bool SupplementaryOcr { get; set; } = true;
     public string CharacterModelFile { get; set; } = "ocr_crnn.onnx";
     /// <summary>Minimum glyph score for a combined detector and minimum confidence for an OCR result.</summary>
     public float CharacterConfidence { get; set; } = 0.35f;
@@ -179,6 +180,7 @@ public sealed partial class CameraProcessingSettings
                 Confidence = Legacy("Confidence", 0.35f),
                 NmsIoU = Legacy("NmsIoU", 0.45f),
                 CharacterRecognitionEnabled = Legacy("CharacterRecognitionEnabled", false),
+                SupplementaryOcr = Legacy("SupplementaryOcr", true),
                 CharacterModelFile = Legacy("CharacterModelFile", "ocr_crnn.onnx"),
                 CharacterConfidence = Legacy("CharacterConfidence", 0.35f),
                 CharacterMaxFps = Legacy("CharacterMaxFps", 4),
@@ -203,10 +205,10 @@ public sealed partial class CameraProcessingSettings
     private T Legacy<T>(string name, T fallback)
     {
         if (LegacyProperties is null) return fallback;
-        KeyValuePair<string, JsonElement>? entry = LegacyProperties
+        var entry = LegacyProperties
             .FirstOrDefault(item => string.Equals(item.Key, name, StringComparison.OrdinalIgnoreCase));
-        if (entry is null) return fallback;
-        try { return entry.Value.Value.Deserialize<T>(OptionsJson) ?? fallback; }
+        if (entry.Key is null) return fallback;
+        try { return entry.Value.Deserialize<T>(OptionsJson) ?? fallback; }
         catch (JsonException) { return fallback; }
     }
 

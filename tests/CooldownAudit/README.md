@@ -19,10 +19,22 @@ The executable prints every assertion, writes `test-data/<run-id>/results.json`,
 and returns a nonzero exit code when an intended-behavior assertion fails.
 The assertions express the required behavior and fail if the original bugs return.
 
+The service checks also cover the rejected-plate archive. They verify the box-confidence cutoff at its boundary, recording on/off, same-track cooldown, and retention of the first observation's images. The delivery checks distinguish a committed event from the later notification that its JPEGs are available.
+
+The [ScenarioFlow runner](../ScenarioFlow/Program.cs) provides focused checks from the repository root:
+
+```powershell
+dotnet run --project tests/ScenarioFlow -- --supplementary-ocr
+dotnet run --project tests/ScenarioFlow -- --rejected-plate-storage
+dotnet run --project tests/ScenarioFlow -- --live-artifacts
+```
+
+These exercise OCR completion and single-frame fallback, the separate archive's storage and API, and live delivery of images for committed records, respectively.
+
 ## Validation after the 2026-11-22 fixes
 
-The existing `ScenarioFlow` suite passes all 117 assertions. This suite now passes
-all 58 assertions. The service, desktop application, and both test projects build
+At that checkpoint, `ScenarioFlow` passed 117 assertions and this suite passed
+58 assertions. The service, desktop application, and both test projects built
 without warnings or errors. The initial audit had 31 assertions, including 8
 failures; those reproductions now pass.
 

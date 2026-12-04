@@ -1,0 +1,76 @@
+/* Existing colors are the dark defaults. Light colors use semantic tokens;
+   media canvases and overlays retain their original contrast in either theme. */
+:root { color-scheme: dark; }
+
+html[data-theme="light"] {
+  color-scheme: light;
+  --theme-color-scheme: light;
+  --theme-bg-page: #f3f6fa;
+  --theme-bg-surface: #ffffff;
+  --theme-bg-inset: #edf2f7;
+  --theme-bg-control: #c4cfdb;
+  --theme-bg-hover: rgba(15, 23, 42, .045);
+  --theme-bg-blue: #e5f0fc;
+  --theme-bg-green: #e8f5ec;
+  --theme-bg-amber: #fff3db;
+  --theme-bg-red: #fff0f1;
+  --theme-bg-purple: #f0eafa;
+  --theme-text-strong: #182433;
+  --theme-text: #334155;
+  --theme-text-muted: #52647a;
+  --theme-text-blue: #075985;
+  --theme-text-green: #166534;
+  --theme-text-amber: #92400e;
+  --theme-text-red: #b91c1c;
+  --theme-text-purple: #6d28d9;
+  --theme-border: #cbd5e1;
+  --theme-border-blue: #93bde4;
+  --theme-border-green: #93c5a5;
+  --theme-border-amber: #dfbb75;
+  --theme-border-red: #e8a1a7;
+  --theme-border-purple: #c0a6e4;
+  --theme-accent: #0879c9;
+  --theme-scrollbar: #9aa9ba;
+  --theme-highlight: transparent;
+
+  --bg: var(--theme-bg-page);
+  --surface: var(--theme-bg-surface);
+  --surface-2: var(--theme-bg-inset);
+  --surface-3: #e2e8f0;
+  --surface-hover: #e8eef5;
+  --border: var(--theme-border);
+  --border-strong: #aab9c9;
+  --muted: var(--theme-text-muted);
+  --text: var(--theme-text-strong);
+  --primary: var(--theme-accent);
+  --primary-strong: #006bb5;
+  --primary-soft: var(--theme-bg-blue);
+  --green: #15803d;
+  --amber: #a16207;
+  --red: #be123c;
+  --shadow: 0 12px 32px rgba(15, 23, 42, .12);
+}
+
+html[data-theme="light"] .triggers-page { --trigger-muted: var(--theme-text-muted); }
+html[data-theme="light"] .panel { box-shadow: 0 4px 16px rgba(15, 23, 42, .06); }
+html[data-theme="light"] .topbar { box-shadow: 0 2px 8px rgba(15, 23, 42, .04); }
+html[data-theme="light"] .button:not(.primary) { color: var(--theme-text-blue); }
+html[data-theme="light"] .button.danger { color: var(--theme-text-red); }
+html[data-theme="light"] input::placeholder,
+html[data-theme="light"] textarea::placeholder { color: var(--theme-text-muted); opacity: 1; }
+
+.theme-button {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 30px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+}
+.theme-button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+}
+@media (max-width: 500px) {
+  .topbar-actions { gap: 8px; }
+}

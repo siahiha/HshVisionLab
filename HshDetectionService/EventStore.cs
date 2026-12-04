@@ -4,12 +4,18 @@ using Microsoft.Data.Sqlite;
 
 namespace HshDetectionService;
 
+internal sealed record DeletedEvent(string EventId, DateTime OccurredAtUtc, string? ArtifactPath);
+
 public sealed record EventDeletionBatch(IReadOnlyList<string> EventIds, long LastSequence);
 
-public sealed class EventStore : IDisposable
+public sealed partial class EventStore : IDisposable
 {
     private readonly object _gate = new();
     private readonly SqliteConnection _connection;
+    // The ordered image worker completes these scenarios before webhooks or
+    // external replay can consume them. History can read their committed rows.
+    private readonly SortedSet<long> _scenariosAwaitingArtifacts = [];
+    private long NotificationCutoff => _scenariosAwaitingArtifacts.Count > 0 ? _scenariosAwaitingArtifacts.Min : long.MaxValue;
     private bool _disposed;
 
     public EventStore(ServicePaths paths)
@@ -31,11 +37,12 @@ public sealed class EventStore : IDisposable
             "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;";
         pragma.ExecuteNonQuery();
         EnsureSchema();
+        EnsureRejectedPlateSchema();
     }
 
     public string DatabasePath { get; }
 
-    public DetectionEventEnvelope Append(DetectionEventEnvelope envelope, string? historyKey = null, IReadOnlyList<InvocationDefinition>? invocations = null)
+    public DetectionEventEnvelope Append(DetectionEventEnvelope envelope, string? historyKey = null, IReadOnlyList<InvocationDefinition>? invocations = null, bool awaitArtifacts = false)
     {
         lock (_gate)
         {
@@ -128,6 +135,7 @@ public sealed class EventStore : IDisposable
                 }
             }
             transaction.Commit();
+            if (awaitArtifacts && envelope.RecordKind == "Scenario") _scenariosAwaitingArtifacts.Add(sequence);
             return envelope;
         }
     }
@@ -139,7 +147,8 @@ public sealed class EventStore : IDisposable
             ThrowIfDisposed();
             limit = Math.Clamp(limit, 1, 500);
             using SqliteCommand command = _connection.CreateCommand();
-            command.CommandText = "SELECT JobId, EventSequence, EventId, InvocationId, Status, AttemptCount, NextAttemptUtc, LastError, CreatedAtUtc, UpdatedAtUtc FROM InvocationJobs WHERE Status = 'Pending' AND (NextAttemptUtc IS NULL OR NextAttemptUtc <= $now) ORDER BY JobId LIMIT $limit;";
+            command.CommandText = "SELECT JobId, EventSequence, EventId, InvocationId, Status, AttemptCount, NextAttemptUtc, LastError, CreatedAtUtc, UpdatedAtUtc FROM InvocationJobs WHERE Status = 'Pending' AND (NextAttemptUtc IS NULL OR NextAttemptUtc <= $now) AND EventSequence < $pending ORDER BY JobId LIMIT $limit;";
+            Add(command, "$pending", NotificationCutoff);
             Add(command, "$now", utcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
             Add(command, "$limit", limit);
             using SqliteDataReader reader = command.ExecuteReader();
@@ -326,7 +335,8 @@ public sealed class EventStore : IDisposable
         lock (_gate)
         {
             using var command = _connection.CreateCommand();
-            command.CommandText = "SELECT EventId FROM DetectionEvents WHERE RecordKind = 'Scenario' ORDER BY Sequence DESC LIMIT 1;";
+            command.CommandText = "SELECT EventId FROM DetectionEvents WHERE RecordKind = 'Scenario' AND Sequence < $pending ORDER BY Sequence DESC LIMIT 1;";
+            Add(command, "$pending", NotificationCutoff);
             return command.ExecuteScalar() is string id ? Get(id) : null;
         }
     }
@@ -452,7 +462,7 @@ public sealed class EventStore : IDisposable
         record.Source["lastSeenSessionId"] = session;
     }
 
-    public void UpdateObservationArtifacts(DetectionEventEnvelope observation)
+    public bool UpdateObservationArtifacts(DetectionEventEnvelope observation)
     {
         lock (_gate)
         {
@@ -460,7 +470,7 @@ public sealed class EventStore : IDisposable
             command.CommandText = "UPDATE DetectionEvents SET PayloadJson = $payload WHERE Sequence = $sequence AND RecordKind = 'Detection';";
             Add(command, "$payload", JsonSerializer.Serialize(observation, ServiceJson.Options));
             Add(command, "$sequence", observation.Sequence);
-            command.ExecuteNonQuery();
+            return command.ExecuteNonQuery() == 1;
         }
     }
 
@@ -532,19 +542,22 @@ public sealed class EventStore : IDisposable
     }
 
     public IReadOnlyList<string> Delete(DateTime? fromUtc, DateTime? toUtc, string? recordKind = null, string? scenario = null, EventHistoryFilter? filter = null)
-        => DeleteRecords(fromUtc, toUtc, recordKind, scenario, null, filter).EventIds;
+        => DeleteRecords(fromUtc, toUtc, recordKind, scenario, null, filter).Records.Select(record => record.EventId).ToArray();
 
     public EventDeletionBatch DeleteBatch(DateTime? fromUtc, DateTime? toUtc, string? recordKind, string? scenario,
         EventHistoryFilter? filter, long afterSequence, long maximumSequence, int limit = 200)
     {
         if (limit is < 1 or > 1000) throw new ArgumentOutOfRangeException(nameof(limit));
-        return DeleteRecords(fromUtc, toUtc, recordKind, scenario, null, filter, afterSequence, maximumSequence, limit);
+        var (records, cursor) = DeleteRecords(fromUtc, toUtc, recordKind, scenario, null, filter, afterSequence, maximumSequence, limit);
+        return new(records.Select(record => record.EventId).ToArray(), cursor);
     }
 
-    public IReadOnlyList<string> DeleteEvent(string eventId)
+    public IReadOnlyList<string> DeleteEvent(string eventId) => DeleteEventWithArtifacts(eventId).Select(record => record.EventId).ToArray();
+
+    internal IReadOnlyList<DeletedEvent> DeleteEventWithArtifacts(string eventId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(eventId);
-        return DeleteRecords(null, null, null, null, eventId).EventIds;
+        return DeleteRecords(null, null, null, null, eventId).Records;
     }
 
     // One deletion worker owns this SQLite queue. It snapshots IDs, not payloads,
@@ -576,6 +589,12 @@ public sealed class EventStore : IDisposable
 
     public (IReadOnlyList<string> EventIds, long ProcessedCount) DeleteQueuedBatch(int limit = 200)
     {
+        var (records, processed) = DeleteQueuedBatchWithArtifacts(limit);
+        return (records.Select(record => record.EventId).ToArray(), processed);
+    }
+
+    internal (IReadOnlyList<DeletedEvent> Records, long ProcessedCount) DeleteQueuedBatchWithArtifacts(int limit = 200)
+    {
         if (limit is < 1 or > 1000) throw new ArgumentOutOfRangeException(nameof(limit));
         lock (_gate)
         {
@@ -588,12 +607,9 @@ public sealed class EventStore : IDisposable
                 CREATE TEMP TABLE IF NOT EXISTS RecordsToDelete(Sequence INTEGER PRIMARY KEY);
                 DELETE FROM RecordsToDelete;
                 INSERT INTO RecordsToDelete SELECT Sequence FROM HistoryDeletionQueue ORDER BY OccurredAtUtc, Sequence LIMIT $limit;
-                INSERT OR IGNORE INTO RecordsToDelete SELECT EventSequence FROM ScenarioDetections
-                    WHERE DetectionSequence IN (SELECT Sequence FROM RecordsToDelete);
-                SELECT EventId FROM DetectionEvents WHERE Sequence IN (SELECT Sequence FROM RecordsToDelete);
                 """;
-            var ids = new List<string>();
-            using (var reader = select.ExecuteReader()) while (reader.Read()) ids.Add(reader.GetString(0));
+            select.ExecuteNonQuery();
+            var records = CollectDeletionRecords(transaction);
             using var delete = _connection.CreateCommand();
             delete.Transaction = transaction;
             delete.CommandText = """
@@ -604,7 +620,7 @@ public sealed class EventStore : IDisposable
                 """;
             long processed = Convert.ToInt64(delete.ExecuteScalar());
             transaction.Commit();
-            return (ids, processed);
+            return (records, processed);
         }
     }
 
@@ -618,7 +634,7 @@ public sealed class EventStore : IDisposable
         }
     }
 
-    private EventDeletionBatch DeleteRecords(DateTime? fromUtc, DateTime? toUtc, string? recordKind, string? scenario, string? eventId,
+    private (List<DeletedEvent> Records, long LastSequence) DeleteRecords(DateTime? fromUtc, DateTime? toUtc, string? recordKind, string? scenario, string? eventId,
         EventHistoryFilter? filter = null, long afterSequence = 0, long maximumSequence = long.MaxValue, int limit = int.MaxValue)
     {
         recordKind = NormalizeRecordKind(recordKind);
@@ -654,15 +670,7 @@ public sealed class EventStore : IDisposable
             // Advance by selected roots, not cascaded scenarios, which may have
             // higher sequences than roots still waiting in the next batch.
             long lastSequence = Convert.ToInt64(select.ExecuteScalar());
-            using var collect = _connection.CreateCommand();
-            collect.Transaction = transaction;
-            collect.CommandText = """
-                INSERT OR IGNORE INTO RecordsToDelete SELECT EventSequence FROM ScenarioDetections
-                WHERE DetectionSequence IN (SELECT Sequence FROM RecordsToDelete);
-                SELECT EventId FROM DetectionEvents WHERE Sequence IN (SELECT Sequence FROM RecordsToDelete);
-                """;
-            var ids = new List<string>();
-            using (var reader = collect.ExecuteReader()) while (reader.Read()) ids.Add(reader.GetString(0));
+            var records = CollectDeletionRecords(transaction);
             using var delete = _connection.CreateCommand();
             delete.Transaction = transaction;
             delete.CommandText = """
@@ -672,14 +680,38 @@ public sealed class EventStore : IDisposable
                 """;
             delete.ExecuteNonQuery();
             transaction.Commit();
-            return new(ids, lastSequence);
+            return (records, lastSequence);
         }
     }
 
-    public long CurrentSequence()
+    private List<DeletedEvent> CollectDeletionRecords(SqliteTransaction transaction)
+    {
+        using var command = _connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            INSERT OR IGNORE INTO RecordsToDelete SELECT EventSequence FROM ScenarioDetections
+            WHERE DetectionSequence IN (SELECT Sequence FROM RecordsToDelete);
+            SELECT EventId, OccurredAtUtc, json_extract(PayloadJson, '$.artifacts[0].relativePath')
+            FROM DetectionEvents WHERE Sequence IN (SELECT Sequence FROM RecordsToDelete);
+            """;
+        var records = new List<DeletedEvent>();
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+            records.Add(new(reader.GetString(0), reader.GetDateTime(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
+        return records;
+    }
+
+    public void MarkArtifactsComplete(long sequence)
+    {
+        lock (_gate) _scenariosAwaitingArtifacts.Remove(sequence);
+    }
+
+    public long CurrentSequence(bool readyForNotifications = false)
     {
         lock (_gate)
         {
+            if (readyForNotifications && _scenariosAwaitingArtifacts.Count > 0)
+                return _scenariosAwaitingArtifacts.Min - 1;
             using SqliteCommand command = _connection.CreateCommand();
             command.CommandText = "SELECT COALESCE(MAX(Sequence), 0) FROM DetectionEvents;";
             return Convert.ToInt64(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);

@@ -23,6 +23,7 @@ internal sealed class Yolo26PlateRecognizer : IPlateTextRecognizer
     private readonly int _inputWidth;
     private readonly int _inputHeight;
     private readonly float _confidence;
+    private readonly bool _retainWeakEvidence;
     private readonly float[] _inputBuffer;
     private readonly OrtValue _inputTensor;
     private readonly RunOptions _runOptions = new();
@@ -39,7 +40,8 @@ internal sealed class Yolo26PlateRecognizer : IPlateTextRecognizer
 
     public double LastInferenceMs { get; private set; }
 
-    public Yolo26PlateRecognizer(string modelPath, int intraOpThreads, float confidence, string? metadataPath = null)
+    public Yolo26PlateRecognizer(string modelPath, int intraOpThreads, float confidence, string? metadataPath = null,
+        bool retainWeakEvidence = false)
     {
         if (!File.Exists(modelPath))
             throw new FileNotFoundException("YOLO26 character model was not found.", modelPath);
@@ -60,7 +62,8 @@ internal sealed class Yolo26PlateRecognizer : IPlateTextRecognizer
         int[] dimensions = input.Dimensions;
         _inputHeight = dimensions.Length >= 4 && dimensions[^2] > 0 ? dimensions[^2] : 416;
         _inputWidth = dimensions.Length >= 4 && dimensions[^1] > 0 ? dimensions[^1] : 416;
-        _confidence = Math.Clamp(confidence, 0.05f, 0.95f);
+        _confidence = retainWeakEvidence ? Math.Clamp(confidence, 0f, 1f) : Math.Clamp(confidence, 0.05f, 0.95f);
+        _retainWeakEvidence = retainWeakEvidence;
 
         _labels = LoadLabels(metadataPath ?? modelPath);
         // MixChannels requires destination matrices to have the same depth
@@ -92,22 +95,10 @@ internal sealed class Yolo26PlateRecognizer : IPlateTextRecognizer
         using IDisposableReadOnlyCollection<OrtValue> outputs = _session.Run(_runOptions, _inputs, _outputNames);
         OrtValue output = outputs.First();
         ReadOnlySpan<float> values = output.GetTensorDataAsSpan<float>();
-        List<CharacterBox> boxes = Decode(values, crop.Size);
+        PlateOcrResult result = Decode(values, crop.Size, _labels, _confidence, (float)(1.0 / _scale), _padX, _padY, _retainWeakEvidence);
         sw.Stop();
         LastInferenceMs = sw.Elapsed.TotalMilliseconds;
-
-        if (boxes.Count < 8) return new PlateOcrResult(string.Empty, 0);
-        if (boxes.Count > 8) boxes = boxes.OrderByDescending(box => box.Score).Take(8).OrderBy(box => box.CenterX).ToList();
-
-        var characters = boxes
-            .Select(box => new PlateOcrCharacter(
-                box.Symbol,
-                box.Score,
-                new RectangleF(box.X1, box.Y1, box.X2 - box.X1, box.Y2 - box.Y1)))
-            .ToArray();
-        string text = string.Concat(characters.Select(character => character.Symbol));
-        float confidence = characters.Length == 0 ? 0 : characters.Average(character => character.Confidence);
-        return new PlateOcrResult(text, confidence, characters);
+        return result;
     }
 
     private void PrepareInput(Mat image)
@@ -131,37 +122,62 @@ internal sealed class Yolo26PlateRecognizer : IPlateTextRecognizer
         }
     }
 
-    private List<CharacterBox> Decode(ReadOnlySpan<float> values, Size sourceSize)
+    internal static PlateOcrResult Decode(ReadOnlySpan<float> values, Size sourceSize, string[] labels,
+        float confidence, float inverseScale, int padX, int padY, bool retainWeakEvidence = false)
     {
         const int rowSize = 6;
-        if (_labels.Length == 0 || values.Length < rowSize || values.Length % rowSize != 0) return [];
+        if (labels.Length == 0 || values.Length < rowSize || values.Length % rowSize != 0)
+            return new PlateOcrResult(string.Empty, 0);
+        var boxes = new List<CharacterBox>(16);
+        CollectRows(values, sourceSize, labels, confidence, inverseScale, padX, padY, boxes);
+        var primary = MakeResult(boxes);
+        if (!retainWeakEvidence || confidence <= .05f || primary.IsComplete(false)) return primary;
+        // A weak box cannot suppress a stronger glyph in an unsorted export.
+        int strongCount = boxes.Count;
+        CollectRows(values, sourceSize, labels, .05f, inverseScale, padX, padY, boxes, below: confidence);
+        return boxes.Count > 8 || boxes.Count == strongCount ? primary : primary with { WeakEvidence = MakeResult(boxes) };
+    }
 
-        var result = new List<CharacterBox>(16);
+    private static void CollectRows(ReadOnlySpan<float> values, Size sourceSize, string[] labels,
+        float confidence, float inverseScale, int padX, int padY, List<CharacterBox> result, float? below = null)
+    {
+        const int rowSize = 6;
         int rows = values.Length / rowSize;
-        float inverseScale = (float)(1.0 / _scale);
         for (int row = 0; row < rows; row++)
         {
             int offset = row * rowSize;
             float score = values[offset + 4];
-            if (score < _confidence) continue;
+            if (!float.IsFinite(score) || score < confidence) continue;
+            if (below is float cutoff && score >= cutoff) continue;
 
-            float x1 = Math.Clamp((values[offset] - _padX) * inverseScale, 0, sourceSize.Width - 1);
-            float y1 = Math.Clamp((values[offset + 1] - _padY) * inverseScale, 0, sourceSize.Height - 1);
-            float x2 = Math.Clamp((values[offset + 2] - _padX) * inverseScale, 1, sourceSize.Width);
-            float y2 = Math.Clamp((values[offset + 3] - _padY) * inverseScale, 1, sourceSize.Height);
-            if (x2 <= x1 || y2 <= y1) continue;
+            float x1 = Math.Clamp((values[offset] - padX) * inverseScale, 0, sourceSize.Width - 1);
+            float y1 = Math.Clamp((values[offset + 1] - padY) * inverseScale, 0, sourceSize.Height - 1);
+            float x2 = Math.Clamp((values[offset + 2] - padX) * inverseScale, 1, sourceSize.Width);
+            float y2 = Math.Clamp((values[offset + 3] - padY) * inverseScale, 1, sourceSize.Height);
+            if (!(x2 > x1 && y2 > y1)) continue;
 
-            int classId = Math.Clamp((int)MathF.Round(values[offset + 5]), 0, _labels.Length - 1);
-            string symbol = classId < _labels.Length
-                ? PersianPlate.CharOf(_labels[classId], classId)
-                : string.Empty;
+            int classId = (int)MathF.Round(values[offset + 5]);
+            if ((uint)classId >= (uint)labels.Length) continue;
+            string symbol = PersianPlate.CharOf(labels[classId], classId);
             if (string.IsNullOrWhiteSpace(symbol)) continue;
 
             var box = new CharacterBox(x1, y1, x2, y2, score, symbol);
             if (result.Any(other => IoU(other, box) > 0.50f)) continue;
             result.Add(box);
+            if (below.HasValue && result.Count > 8) return;
         }
-        return result.OrderBy(box => box.CenterX).ToList();
+    }
+
+    private static PlateOcrResult MakeResult(List<CharacterBox> result)
+    {
+        if (result.Count == 0) return new PlateOcrResult(string.Empty, 0);
+        IEnumerable<CharacterBox> selected = result.OrderBy(box => box.CenterX);
+        if (result.Count > 8)
+            selected = selected.OrderByDescending(box => box.Score).Take(8).OrderBy(box => box.CenterX);
+        var characters = selected.Select(box => new PlateOcrCharacter(
+            box.Symbol, box.Score, RectangleF.FromLTRB(box.X1, box.Y1, box.X2, box.Y2))).ToArray();
+        return new PlateOcrResult(string.Concat(characters.Select(character => character.Symbol)),
+            characters.Average(character => character.Confidence), characters, CanAcceptText: characters.Length == 8);
     }
 
     private static float IoU(CharacterBox a, CharacterBox b)

@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json.Nodes;
+using System.Drawing;
+using System.Globalization;
 using HshDetectionService;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -14,6 +16,7 @@ static class HistoryDeletionChecks
 {
     public static async Task Run(Action<bool, string> check, string root, DateTime now)
     {
+        CheckDailyRetention(check, Path.Combine(root, "daily-retention"));
         using (var fixture = new Fixture(Path.Combine(root, "scoped"), now))
         {
             var plate = fixture.Observation("plate", 0);
@@ -64,11 +67,20 @@ static class HistoryDeletionChecks
         string artifact = Path.Combine(httpFixture.Paths.ArtifactDirectory, observation.EventId, "sample.jpg");
         Directory.CreateDirectory(Path.GetDirectoryName(artifact)!);
         await File.WriteAllBytesAsync(artifact, [1, 2, 3]);
+        var artifacts = new ArtifactStore(httpFixture.Paths);
+        var legacyDescriptor = new EventArtifactDescriptor { RelativePath = Path.GetRelativePath(httpFixture.Paths.Root, artifact) };
+        check(artifacts.Resolve(legacyDescriptor) == artifact, "Existing flat-layout image paths must resolve unchanged");
+        using var bitmap = new Bitmap(12, 8);
+        // A backup from a different service time zone can have a different recorded day.
+        var dailyDescriptor = artifacts.SaveBitmap(companion.EventId, "DetectionCrop", bitmap, 1, now.AddDays(7), companion.OccurredAtUtc.AddDays(-1));
+        string dailyArtifact = artifacts.Resolve(dailyDescriptor);
+        companion.Artifacts.Add(dailyDescriptor);
+        check(httpFixture.Store.UpdateObservationArtifacts(companion), "A live observation must accept its saved image references");
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = [], ContentRootPath = httpFixture.Paths.Root });
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, 0));
         builder.Services.AddSingleton(httpFixture.Store);
-        builder.Services.AddSingleton(new ArtifactStore(httpFixture.Paths));
+        builder.Services.AddSingleton(artifacts);
         builder.Services.AddSingleton<EventDeletionService>();
         builder.Services.AddHostedService(services => services.GetRequiredService<EventDeletionService>());
         await using var app = builder.Build();
@@ -95,6 +107,7 @@ static class HistoryDeletionChecks
                 check(response.IsSuccessStatusCode && body?["deletedCount"]?.GetValue<int>() == 3, "Single-record API deletion must count the processing record and all dependent triggers");
                 check(httpFixture.Store.Get(shared.EventId) is null && httpFixture.Store.Get(optional.EventId) is null, "Every referenced trigger, including one using a supplementary observation, must cascade");
                 check(!File.Exists(artifact), "Deleting processing history must remove its owned artifact files");
+                check(File.Exists(dailyArtifact) && !httpFixture.Store.UpdateObservationArtifacts(observation), "A late image update must report a deleted observation and preserve other images");
                 check(httpFixture.Store.Get(companion.EventId) is not null && httpFixture.Store.Get(survivingTrigger.EventId) is not null, "Single-record deletion must preserve unrelated observations and triggers");
                 check(httpFixture.ForeignKeysValid(), "HTTP deletion must leave reference integrity intact");
             }
@@ -102,8 +115,39 @@ static class HistoryDeletionChecks
                 check(response.StatusCode == HttpStatusCode.NotFound, "Single-record deletion must return 404 for a missing event");
             using (var response = await client.DeleteAsync($"/api/v1/events/{survivingTrigger.EventId}"))
                 check(response.IsSuccessStatusCode && httpFixture.Store.Get(independent.EventId) is not null, "Single trigger deletion by ID must never delete its source detection");
+            string companionTime = Uri.EscapeDataString(companion.OccurredAtUtc.ToString("O"));
+            using (var response = await client.DeleteAsync($"/api/v1/events?fromUtc={companionTime}&toUtc={companionTime}"))
+                check(response.IsSuccessStatusCode && !File.Exists(dailyArtifact), "Bulk deletion must clean up the selected daily image directory");
         }
         finally { await app.StopAsync(); }
+    }
+
+    private static void CheckDailyRetention(Action<bool, string> check, string root)
+    {
+        var paths = new ServicePaths(root);
+        paths.EnsureDirectories();
+        var artifacts = new ArtifactStore(paths);
+        using var bitmap = new Bitmap(10, 5);
+        var midnight = new DateTime(2026, 9, 15, 0, 0, 0, DateTimeKind.Local);
+        string Save(string id, DateTime localTime)
+        {
+            var descriptor = artifacts.SaveBitmap(id, "PlateCrop", bitmap, 1, DateTime.UtcNow.AddDays(7), localTime.ToUniversalTime());
+            string day = localTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            string path = artifacts.Resolve(descriptor);
+            check(Path.GetDirectoryName(path) == Path.Combine(paths.ArtifactDirectory, day, id) && File.Exists(path),
+                "Images must use the observation's Gregorian local date, including across midnight");
+            return path;
+        }
+        string before = Save("before", midnight.AddSeconds(-1));
+        string after = Save("after", midnight);
+        string fresh = Save("fresh", midnight);
+        DateTime now = DateTime.UtcNow;
+        Directory.SetLastWriteTimeUtc(Path.GetDirectoryName(after)!, now.AddDays(-2));
+        Directory.SetLastWriteTimeUtc(Path.GetDirectoryName(Path.GetDirectoryName(after)!)!, now.AddDays(-2));
+        artifacts.DeleteExpired(now);
+        check(!File.Exists(after) && File.Exists(before) && File.Exists(fresh), "Retention must evaluate each observation and preserve fresh files in an older day folder");
+        artifacts.DeleteObservationArtifacts("before", midnight.AddSeconds(-1).ToUniversalTime());
+        check(!File.Exists(before) && File.Exists(fresh), "Deletion before attachment must locate the dated folder using the observation timestamp");
     }
 
     private sealed class Fixture : IDisposable
