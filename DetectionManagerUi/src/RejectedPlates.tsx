@@ -2,6 +2,8 @@ import { useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
+import { DataTable } from "primereact/datatable";
+import { Column } from "primereact/column";
 import { ActionBar } from "./ActionBar";
 import { useConfirmDelete } from "./DeleteConfirmation";
 import { ApiError, type RejectedPlateDeletionRequest } from "./api";
@@ -127,17 +129,25 @@ export function RejectedPlates() {
       {list.isPending && <p role="status">در حال دریافت رخدادها…</p>}
       {list.isError && <p role="alert">دریافت رخدادها ناموفق بود</p>}
       {list.isSuccess && !rows.length && <p role="status">رکوردی ثبت نشده است</p>}
-      {rows.length > 0 && <div className="event-table"><table className="rejected-table">
-        <thead><tr><th>متن خام OCR</th><th>علت رد</th><th>اطمینان OCR</th><th>دوربین</th><th>زمان</th><th>تعداد مشاهده</th></tr></thead>
-        <tbody>{rows.map(row => <tr key={row.eventId} className={eventId === row.eventId ? "selected" : undefined}>
-          <td><Link to={`${path}/${encodeURIComponent(row.eventId)}`} aria-current={row.eventId === eventId ? "true" : undefined}
-            onClick={() => { deletion.reset(); client.setQueryData(["rejected-plate", row.eventId], row); }}><RawText item={row} /><small translate="no">#{row.sequence}</small></Link></td>
-          <td>{rejectedPlateReason(row.components.plate?.rejectionReason)}</td>
-          <td dir="ltr">{detectionPercent(row.components.plate?.recognitionConfidence)}</td>
-          <td translate="no">{cameraName(row)}</td><td translate="no">{formatDate(row.occurredAtUtc)}</td>
-          <td>{Number(row.source.sightingCount ?? 1).toLocaleString(language === "fa" ? "fa-IR" : "en-GB")}</td>
-        </tr>)}</tbody>
-      </table></div>}
+      {rows.length > 0 && <DataTable<DetectionEvent[]> className="app-grid" value={rows} dataKey="eventId" size="small" showGridlines rowHover
+        tableStyle={{ minWidth: '850px' }} aria-label={translateText("تشخیص نادرست", language)}
+        selectionMode="single" selection={rows.find(row => row.eventId === eventId) ?? null} metaKeySelection={false}
+        onSelectionChange={event => {
+          if (!event.value) return;
+          deletion.reset();
+          client.setQueryData(["rejected-plate", event.value.eventId], event.value);
+          navigate(`${path}/${encodeURIComponent(event.value.eventId)}`);
+        }}>
+        <Column header={translateText("متن خام OCR", language)} body={(row: DetectionEvent) =>
+          <Link className="grid-link" to={`${path}/${encodeURIComponent(row.eventId)}`} aria-current={row.eventId === eventId ? "true" : undefined}
+            onClick={() => { deletion.reset(); client.setQueryData(["rejected-plate", row.eventId], row); }}>
+            <RawText item={row} /><span className="grid-muted" translate="no">#{row.sequence}</span></Link>} />
+        <Column header={translateText("علت رد", language)} body={(row: DetectionEvent) => translateText(rejectedPlateReason(row.components.plate?.rejectionReason), language)} />
+        <Column header={translateText("اطمینان OCR", language)} body={(row: DetectionEvent) => <bdi dir="ltr">{detectionPercent(row.components.plate?.recognitionConfidence)}</bdi>} />
+        <Column header={translateText("دوربین", language)} body={(row: DetectionEvent) => <span translate="no">{cameraName(row)}</span>} />
+        <Column header={translateText("زمان", language)} body={(row: DetectionEvent) => <time translate="no" dateTime={row.occurredAtUtc}>{formatDate(row.occurredAtUtc)}</time>} />
+        <Column header={translateText("تعداد مشاهده", language)} body={(row: DetectionEvent) => Number(row.source.sightingCount ?? 1).toLocaleString(fa ? "fa-IR" : "en-GB")} />
+      </DataTable>}
       {(beforePages.length > 0 || (list.data?.length ?? 0) > pageSize) && <div className="event-pagination">
         <button className="button" disabled={!beforePages.length} onClick={() => selectPage(beforePages.slice(0, -1))}>قبلی</button>
         <span translate="no">{(beforePages.length + 1).toLocaleString(language === "fa" ? "fa-IR" : "en-GB")}</span>

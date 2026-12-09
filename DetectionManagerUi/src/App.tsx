@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { DataTable } from "primereact/datatable";
+import { Column } from "primereact/column";
 import {
   BrowserRouter,
   Link,
@@ -41,6 +43,7 @@ import {
   Move,
   Pause,
   Pencil,
+  ParkingCircle,
   Play,
   Plus,
   Radio,
@@ -72,6 +75,9 @@ import { deletionFailureMessage } from "./historyDeletion";
 import { detectionPreviews, detectionSummaries } from "./detectionPresentation";
 import { DetectionHistoryCards } from "./DetectionHistoryCards";
 import { RejectedPlates } from "./RejectedPlates";
+import { ParkingPage, ParkingSessionProvider } from "./ParkingPage";
+import { CameraSourceFields } from "./CameraSourceFields";
+import { CameraPropertyFields, validReconnectDelay } from "./CameraPropertyFields";
 import { detectionPanelLimit, detectionPanelQuery } from "./detectionFeed";
 import type { DetectionPanelMode } from "./detectionFeed";
 import {
@@ -124,11 +130,13 @@ import type {
   TriggerTestEvaluationResult,
   InvocationDefinition,
   InvocationMapping,
+  InvocationLog,
 } from "./types";
 
 const navItems = [
   { to: "/", label: "نمای کلی", icon: LayoutDashboard, end: true },
   { to: "/cameras", label: "مدیریت دوربین‌ها", icon: Camera },
+  { to: "/parking", label: "کنترل جای پارک‌ها", icon: ParkingCircle },
   { to: "/faces", label: "مدیریت افراد", icon: UsersRound },
   { to: "/events", label: "تاریخچه تشخیص", icon: Archive },
   { to: "/rejected-plates", label: "تشخیص نادرست", icon: ScanLine },
@@ -170,6 +178,7 @@ function normalizeCameraSettings(value: CameraSettings): CameraSettings {
     ...raw,
     enabled: raw.enabled !== false,
     cameraCode: s(raw.cameraCode).trim(),
+    reconnectDelaySec: raw.reconnectDelaySec ?? 3,
     processingSchemaVersion: 3,
     rois: rois.map((item, index) => {
       const roi = item as Partial<NamedRoi>;
@@ -229,13 +238,13 @@ function prepareCameraForSave(value: CameraSettings): CameraSettings {
   delete payload.processing;
   return camera;
 }
-function validateCameraDraft(camera: CameraSettings): string[] {
+function validateCameraDraft(camera: CameraSettings, savedReconnectDelay?: number): string[] {
   const errors: string[] = [];
   if (!camera.name.trim()) errors.push("نام دوربین الزامی است.");
   if (!camera.sourceUrl.trim()) errors.push("Source URL دوربین الزامی است.");
-  if (!camera.rois.length) errors.push("حداقل یک ROI تعریف کنید.");
+  if (camera.reconnectDelaySec !== savedReconnectDelay && !validReconnectDelay(camera.reconnectDelaySec))
+    errors.push("فاصلهٔ اتصال مجدد باید بین ۱ تا ۱۲۰ ثانیه باشد.");
   const names = new Set<string>();
-  let enabledTasks = 0;
   for (const roi of camera.rois) {
     const roiName = roi.name.trim();
     if (!roiName) errors.push("نام ROI نمی‌تواند خالی باشد.");
@@ -250,11 +259,8 @@ function validateCameraDraft(camera: CameraSettings): string[] {
         errors.push(
           `نوع task «${task.type}» در ROI «${roiName}» پشتیبانی نمی‌شود.`,
         );
-      if (task.enabled) enabledTasks++;
     }
   }
-  if (camera.rois.some((roi) => roi.enabled) && enabledTasks === 0)
-    errors.push("برای ROI فعال حداقل یک task فعال کنید.");
   return [...new Set(errors)];
 }
 function fmtDate(value?: string) {
@@ -489,9 +495,11 @@ function App() {
             </div>
           </header>
           <div className="page-content">
+            <ParkingSessionProvider>
             <Routes>
               <Route path="/" element={<Dashboard />} />
               <Route path="/cameras" element={<Cameras />} />
+              <Route path="/parking" element={<ParkingPage />} />
               <Route path="/faces" element={<Faces />} />
               <Route path="/events" element={<Events />} />
               <Route path="/events/:eventId" element={<EventDetail />} />
@@ -500,6 +508,7 @@ function App() {
               <Route path="/invocations" element={<Invocations />} />
               <Route path="/settings" element={<SettingsPage />} />
             </Routes>
+            </ParkingSessionProvider>
           </div>
           <ActionBarOutlet />
           </ActionBarProvider>
@@ -1084,7 +1093,7 @@ function CameraFocusWorkspace({
       : draft.rois.map((item) => (item.id === roiDraft.id ? roiDraft : item));
     const nextDraft = { ...draft, rois };
     const payload = prepareCameraForSave(nextDraft);
-    const errors = validateCameraDraft(payload);
+    const errors = validateCameraDraft(payload, detail.data?.reconnectDelaySec);
     if (errors.length) {
       setSaveError(errors.join(" "));
       return;
@@ -1113,7 +1122,7 @@ function CameraFocusWorkspace({
   };
   const save = () => {
     const payload = prepareCameraForSave(draft);
-    const errors = validateCameraDraft(payload);
+    const errors = validateCameraDraft(payload, detail.data?.reconnectDelaySec);
     if (errors.length) {
       setSaveError(errors.join(" "));
       return;
@@ -1245,7 +1254,7 @@ function CameraFullscreen({
     });
   const save = () => {
     const payload = prepareCameraForSave(draft);
-    const errors = validateCameraDraft(payload);
+    const errors = validateCameraDraft(payload, detail.data?.reconnectDelaySec);
     if (errors.length) {
       setSaveError(errors.join(" "));
       return;
@@ -1266,7 +1275,6 @@ function CameraFullscreen({
                   {status?.running ? "در حال دریافت" : "متوقف"}
                 </Badge>
               </div>
-              <span>{draft.sourceUrl || "منبع تنظیم نشده"}</span>
             </div>
           </div>
           <div className="title-actions">
@@ -1439,7 +1447,7 @@ function Cameras() {
       <PageHead
         title="دوربین‌ها و تشخیص"
         action={
-          <ActionBar active={!createOpen}><Button icon={Plus} onClick={() => setCreateOpen(true)}>
+          <ActionBar active={!createOpen}><Button icon={Plus} onClick={() => { create.reset(); setCreateOpen(true); }}>
             افزودن دوربین
           </Button></ActionBar>
         }
@@ -1449,6 +1457,7 @@ function Cameras() {
           onCancel={() => setCreateOpen(false)}
           onCreate={(body) => create.mutate(body)}
           pending={create.isPending}
+          failed={create.isError}
         />
       )}
       {createOpen ? null : (
@@ -1503,7 +1512,7 @@ function Cameras() {
           </aside>
           <section className="camera-editor">
             {selectedId ? (
-              <CameraEditor id={selectedId} />
+              <CameraEditor key={selectedId} id={selectedId} />
             ) : (
               <div className="panel editor-placeholder">
                 <Camera size={35} />
@@ -1521,40 +1530,32 @@ function CreateCamera({
   onCancel,
   onCreate,
   pending,
+  failed,
 }: {
   onCancel: () => void;
   onCreate: (body: Partial<CameraSettings>) => void;
   pending: boolean;
+  failed: boolean;
 }) {
   const [name, setName] = useState("Camera 1");
   const [cameraCode, setCameraCode] = useState("");
   const [sourceUrl, setSourceUrl] = useState("");
+  const [transport, setTransport] = useState("TCP");
+  const [enabled, setEnabled] = useState(true);
+  const [reconnectDelaySec, setReconnectDelaySec] = useState(3);
+  const { language } = useLanguage();
   return (
     <section className="panel create-card">
       <div className="panel-head">
         <div>
           <h3>افزودن دوربین</h3>
-          <span>منبع RTSP، وب‌کم (مثلاً 0) یا فایل ویدئویی</span>
         </div>
-        <button className="icon-button" onClick={onCancel}>
-          <X size={17} />
-        </button>
       </div>
       <div className="form-grid">
-        <Field label="نام">
-          <input value={name} onChange={(e) => setName(e.target.value)} />
-        </Field>
-        <Field label="کد دوربین" hint="اختیاری">
-          <input dir="ltr" value={cameraCode} onChange={(e) => setCameraCode(e.target.value)} placeholder="CAM-01" />
-        </Field>
-        <Field label="Source URL" wide>
-          <input
-            dir="ltr"
-            value={sourceUrl}
-            onChange={(e) => setSourceUrl(e.target.value)}
-            placeholder="rtsp://... یا 0"
-          />
-        </Field>
+        <CameraPropertyFields name={name} cameraCode={cameraCode} enabled={enabled} reconnectDelaySec={reconnectDelaySec}
+          onName={setName} onCameraCode={setCameraCode} onEnabled={setEnabled} onReconnectDelay={setReconnectDelaySec} />
+        <CameraSourceFields sourceUrl={sourceUrl} transport={transport} onSource={setSourceUrl} onTransport={setTransport} />
+        {failed && <span className="camera-source-status" role="alert" translate="no">{language === "fa" ? "دوربین ذخیره نشد." : "Could not save the camera."}</span>}
       </div>
       <ActionBar>
         <Button variant="ghost" onClick={onCancel}>
@@ -1562,8 +1563,8 @@ function CreateCamera({
         </Button>
         <Button
           icon={Plus}
-          disabled={pending || !name.trim() || !sourceUrl.trim()}
-          onClick={() => onCreate({ name, cameraCode, sourceUrl })}
+          disabled={pending || !name.trim() || !sourceUrl.trim() || !validReconnectDelay(reconnectDelaySec)}
+          onClick={() => onCreate({ name: name.trim(), cameraCode: cameraCode.trim(), sourceUrl, transport, enabled, reconnectDelaySec })}
         >
           ساخت دوربین
         </Button>
@@ -1595,6 +1596,7 @@ function CameraEditor({ id }: { id: string }) {
   const [tab, setTab] = useState<"preview" | "general" | "processing">(
     "preview",
   );
+  const [generalOpened, setGeneralOpened] = useState(false);
   const [activeRoi, setActiveRoi] = useState<string>();
   const [saveError, setSaveError] = useState("");
   useEffect(() => {
@@ -1749,7 +1751,7 @@ function CameraEditor({ id }: { id: string }) {
   };
   const save = () => {
     const payload = prepareCameraForSave(draft);
-    const errors = validateCameraDraft(payload);
+    const errors = validateCameraDraft(payload, detail.data?.reconnectDelaySec);
     if (errors.length) {
       setSaveError(errors.join(" "));
       return;
@@ -1771,7 +1773,6 @@ function CameraEditor({ id }: { id: string }) {
                 {status?.enabled === false ? "غیرفعال" : status?.running ? "در حال کار" : "متوقف"}
               </Badge>
             </div>
-            <span>{draft.sourceUrl || "منبع تنظیم نشده"}</span>
           </div>
         </div>
         <ActionBar>
@@ -1843,17 +1844,17 @@ function CameraEditor({ id }: { id: string }) {
         </button>
         <button
           className={tab === "general" ? "active" : ""}
-          onClick={() => setTab("general")}
+          onClick={() => { setGeneralOpened(true); setTab("general"); }}
         >
           <SlidersHorizontal size={16} />
-          General / Motion
+          مشخصات دوربین
         </button>
         <button
           className={tab === "processing" ? "active" : ""}
           onClick={() => setTab("processing")}
         >
           <Settings size={16} />
-          Processing / ROI
+          پردازش‌ها
         </button>
       </div>
       {tab === "preview" && (
@@ -1900,15 +1901,16 @@ function CameraEditor({ id }: { id: string }) {
           <RuntimePanel status={status} />
         </div>
       )}
-      {tab === "general" && (
-        <GeneralSettings
+      {generalOpened && <div hidden={tab !== "general"}>
+        <ActionVisibility active={tab === "general"}><CameraProperties
+          key={detail.data?.sourceUrl}
+          active={tab === "general"}
           draft={draft}
           update={update}
-          profile={profile}
-          models={models.data ?? []}
-        />
-      )}
+        /></ActionVisibility>
+      </div>}
       {tab === "processing" && (
+        <>
         <ProcessingSettings
           draft={draft}
           roi={roi}
@@ -1920,6 +1922,8 @@ function CameraEditor({ id }: { id: string }) {
           addRoi={addRoi}
           removeRoi={removeRoi}
         />
+        <CameraProcessingOptions draft={draft} update={update} profile={profile} models={models.data ?? []} />
+        </>
       )}
     </div>
   );
@@ -2925,7 +2929,26 @@ function RoiCanvas({
     </div>
   );
 }
-function GeneralSettings({
+function CameraProperties({ draft, update, active }: {
+  draft: CameraSettings;
+  update: (key: string, value: unknown) => void;
+  active: boolean;
+}) {
+  return (
+    <section className="panel">
+      <div className="form-grid">
+        <CameraPropertyFields name={draft.name} cameraCode={draft.cameraCode ?? ""}
+          enabled={draft.enabled !== false} reconnectDelaySec={draft.reconnectDelaySec}
+          onName={value => update("name", value)} onCameraCode={value => update("cameraCode", value)}
+          onEnabled={value => update("enabled", value)} onReconnectDelay={value => update("reconnectDelaySec", value)} />
+        <CameraSourceFields active={active} cameraId={draft.id} sourceUrl={draft.sourceUrl} transport={draft.transport}
+          onSource={value => update("sourceUrl", value)} onTransport={value => update("transport", value)} />
+      </div>
+    </section>
+  );
+}
+
+function CameraProcessingOptions({
   draft,
   update,
   profile,
@@ -2941,60 +2964,8 @@ function GeneralSettings({
   return (
     <div className="settings-grid">
       <section className="panel">
-        <div className="panel-head">
-          <div>
-            <h3>General و Capture</h3>
-          </div>
-        </div>
+        <div className="panel-head"><h3>نمایش تشخیص‌ها</h3></div>
         <div className="form-grid">
-          <label className="check-field">
-            <input
-              type="checkbox"
-              checked={draft.enabled !== false}
-              onChange={(e) => update("enabled", e.target.checked)}
-            />
-            <span>دوربین فعال باشد</span>
-          </label>
-          <Field label="نام دوربین">
-            <input
-              value={draft.name}
-              onChange={(e) => update("name", e.target.value)}
-            />
-          </Field>
-          <Field label="کد دوربین" hint="اختیاری">
-            <input
-              dir="ltr"
-              value={draft.cameraCode ?? ""}
-              onChange={(e) => update("cameraCode", e.target.value)}
-              placeholder="CAM-01"
-            />
-          </Field>
-          <Field label="Source URL" wide>
-            <input
-              dir="ltr"
-              value={draft.sourceUrl}
-              onChange={(e) => update("sourceUrl", e.target.value)}
-            />
-          </Field>
-          <Field label="Transport">
-            <select
-              value={draft.transport}
-              onChange={(e) => update("transport", e.target.value)}
-            >
-              <option>TCP</option>
-              <option>UDP</option>
-            </select>
-          </Field>
-          <Field label="Reconnect delay (sec)">
-            <input
-              type="number"
-              min="0"
-              value={draft.reconnectDelaySec}
-              onChange={(e) =>
-                update("reconnectDelaySec", Number(e.target.value))
-              }
-            />
-          </Field>
           <label className="check-field">
             <input
               type="checkbox"
@@ -5222,55 +5193,45 @@ function Events() {
             </div>
             <div className="events-panel-head-actions">{eventsActions}</div>
           </div>
-          <div className="event-table" aria-busy={events.isFetching}>
-            <div className="table-row table-head">
-              <span>رخداد</span>
-              <span>دوربین / ROI</span>
-              <span>نوع رکورد / اعلان</span>
-              <span>زمان</span>
-              <span />
-            </div>
-            {pagedPreviewList.map((event) => {
+          <div aria-busy={events.isFetching}>
+            <DataTable<DetectionEvent[]> className="app-grid" value={pagedPreviewList} dataKey="eventId" size="small" showGridlines rowHover
+              tableStyle={{ minWidth: '1000px' }} aria-label={translateText("تاریخچهٔ تشخیص", language)}
+              selectionMode="single" selection={pagedPreviewList.find(event => event.eventId === selected) ?? null}
+              metaKeySelection={false} onSelectionChange={event => { if (event.value) selectEvent(event.value); }}
+              emptyMessage={translateText(events.isPending ? "در حال دریافت رخدادها…" : "رخدادی وجود ندارد", language)}>
+              <Column header={translateText("رخداد", language)} body={(event: DetectionEvent) => {
               const summaries = detectionSummaries(event).map(item => ({ ...item,
                 value: item.value === item.label || item.value === `${item.label} ناشناس` ? translateText(item.value, language) : item.value,
               }));
               const combined = summaries.length > 1;
-              const kind = event.recordKind === "Scenario" ? "scenario" : event.recordKind === "Detection" ? "processing" : "legacy";
               const KindIcon = combined ? Zap : summaries[0]?.kind === "face" ? UserRound : summaries[0]?.kind === "palm" ? Hand : summaries[0]?.kind === "plate" ? ScanLine : Archive;
               const title = combined ? event.scenarioName || translateText(eventTitle(event), language) : summaries[0]?.value || translateText(eventTitle(event), language);
               const context = s(event.source.taskName, event.scenarioName || translateText(summaries[0]?.label || event.scenario, language));
-              const occurred = new Date(event.occurredAtUtc);
-              const validDate = !Number.isNaN(occurred.getTime());
               return (
-              <button
-                type="button"
-                className={`table-row history-event-row record-${kind} ${selected === event.eventId ? "selected" : ""}`}
-                key={event.eventId}
-                aria-pressed={selected === event.eventId}
-                onClick={() => selectEvent(event)}
-              >
-                <span className="event-cell">
-                  <span className={`history-event-icon ${combined ? "combined" : summaries[0]?.kind || "legacy"}`} aria-hidden="true"><KindIcon size={16} /></span>
-                  <span className="history-event-summary">
-                    <span className="history-event-title"><b translate="no" dir={!combined && summaries[0]?.kind === "plate" ? "ltr" : "auto"}>{title}</b><small className="history-reference" translate="no" dir="ltr">#{event.sequence}</small></span>
-                    <small className="history-event-context" translate="no">{combined ? summaries.map((item, index) => <React.Fragment key={item.kind}>{index > 0 && " · "}<bdi dir={item.kind === "plate" ? "ltr" : "auto"}>{item.value}</bdi></React.Fragment>) : <bdi>{context}</bdi>}</small>
-                  </span>
-                </span>
-                <span className="history-source-cell">
-                  <span translate="no">{s(event.source.cameraName, s(event.source.cameraId, "—"))}</span>
-                  <small translate="no">{s(event.source.roiName, "—")}</small>
-                </span>
-                <span className="history-kind-cell">
+                <span className="grid-inline">
+                  <button type="button" className="grid-link" onClick={() => selectEvent(event)} aria-pressed={selected === event.eventId}>
+                    <KindIcon size={14} aria-hidden="true" />
+                    <bdi className="grid-summary" translate="no" dir={!combined && summaries[0]?.kind === "plate" ? "ltr" : "auto"}>{title}</bdi>
+                    <span className="grid-muted" translate="no" dir="ltr">#{event.sequence}</span>
+                  </button>
+                  <span className="grid-muted grid-summary" translate="no">{combined ? summaries.map((item, index) => <React.Fragment key={item.kind}>{index > 0 && " · "}<bdi dir={item.kind === "plate" ? "ltr" : "auto"}>{item.value}</bdi></React.Fragment>) : <bdi>{context}</bdi>}</span>
+                </span>);
+              }} />
+              <Column header={translateText("دوربین / ROI", language)} body={(event: DetectionEvent) =>
+                <span className="grid-inline" translate="no"><bdi>{s(event.source.cameraName, s(event.source.cameraId, "—"))}</bdi>
+                  <bdi className="grid-muted">{s(event.source.roiName, "—")}</bdi></span>} />
+              <Column header={translateText("نوع رکورد / اعلان", language)} body={(event: DetectionEvent) =>
+                <span className="grid-inline">
                   <EventRecordBadge kind={event.recordKind} />
-                  {event.recordKind === "Scenario" && <small className={event.trigger.matched ? "history-notification-matched" : ""}>{event.trigger.matched ? "اعلان منطبق" : "ثبت‌شده"}</small>}
-                </span>
-                <time className="history-time-cell" dateTime={validDate ? event.occurredAtUtc : undefined} translate="no">
-                  <span dir="ltr">{validDate ? historyTime.format(occurred) : "—"}</span>
-                  <small dir="ltr">{validDate ? historyDate.format(occurred) : "—"}</small>
-                </time>
-                {language === "fa" ? <ChevronLeft className="history-row-arrow" size={14} /> : <ChevronRight className="history-row-arrow" size={14} />}
-              </button>
-            ); })}
+                  {event.recordKind === "Scenario" && <span className={event.trigger.matched ? "history-notification-matched" : "grid-muted"}>
+                    {translateText(event.trigger.matched ? "اعلان منطبق" : "ثبت‌شده", language)}</span>}
+                </span>} />
+              <Column header={translateText("زمان", language)} body={(event: DetectionEvent) => {
+                const occurred = new Date(event.occurredAtUtc);
+                return Number.isNaN(occurred.getTime()) ? "—" : <time dateTime={event.occurredAtUtc} translate="no">
+                  <bdi>{historyDate.format(occurred)} · {historyTime.format(occurred)}</bdi></time>;
+              }} />
+            </DataTable>
             {events.isPending ? <Loading /> : events.error ? <ErrorBox message={events.error.message} /> : !previewList.length && (
               <Empty
                 icon={Activity}
@@ -6175,6 +6136,7 @@ function blankInvocation(): InvocationDefinition {
 }
 
 function Invocations() {
+  const { language } = useLanguage();
   const confirmDelete = useConfirmDelete();
   const invocations = useInvocations();
   const cameras = useCameras();
@@ -6250,7 +6212,26 @@ function Invocations() {
           </>}
         </section>
       </div>
-      <section className="panel invocation-log-panel"><div className="panel-head compact"><div><h3>لاگ نتیجه فراخوانی‌ها</h3></div><Button variant="ghost" icon={RefreshCw} onClick={() => void logs.refetch()}>به‌روزرسانی</Button></div><div className="invocation-log-list"><div className="invocation-log-row invocation-log-head"><span>وضعیت</span><span>فراخوانی</span><span>روش</span><span>زمان وقوع رخداد</span><span>زمان پایان ارسال</span><span>مدت ارسال</span><span>تلاش</span><span>پاسخ</span><span /></div>{(logs.data ?? []).slice(0, 30).map((log) => { const completedAtUtc = effectiveInvocationCompletedAt(log); return <div className="invocation-log-row" key={log.logId}><Badge tone={log.status === "Succeeded" ? "green" : log.status === "Failed" ? "red" : "amber"}>{log.status}</Badge><b>{log.invocationName}</b><span>{log.method}</span><small title={log.occurredAtUtc}>{fmtUtcDate(log.occurredAtUtc)}</small><small title={completedAtUtc}>{fmtUtcDate(completedAtUtc)}</small><small>{fmtSendDuration(log.occurredAtUtc, completedAtUtc)}</small><small>تلاش {log.attempt}</small><code title={log.error || log.responseBody || ""}>{log.error || log.responseBody || "بدون پاسخ متنی"}</code>{log.status === "Failed" && <Button variant="ghost" onClick={() => void api.retryInvocationJob(log.jobId).then(() => logs.refetch())}>تلاش مجدد</Button>}</div> })}{!logs.data?.length && <Empty icon={Database} title="لاگی وجود ندارد"  />}</div></section>
+      <section className="panel invocation-log-panel">
+        <div className="panel-head compact"><h3>لاگ نتیجه فراخوانی‌ها</h3><Button variant="ghost" icon={RefreshCw} onClick={() => void logs.refetch()}>به‌روزرسانی</Button></div>
+        <DataTable className="app-grid" value={(logs.data ?? []).slice(0, 30)} dataKey="logId" size="small" showGridlines rowHover
+          tableStyle={{ minWidth: '1200px' }} aria-label={translateText("لاگ نتیجه فراخوانی‌ها", language)}
+          emptyMessage={translateText("لاگی وجود ندارد", language)}>
+          <Column header={translateText("وضعیت", language)} body={(log: InvocationLog) =>
+            <Badge tone={log.status === "Succeeded" ? "green" : log.status === "Failed" ? "red" : "amber"}>{log.status}</Badge>} />
+          <Column field="invocationName" header={translateText("فراخوانی", language)} body={(log: InvocationLog) => <bdi>{log.invocationName}</bdi>} />
+          <Column field="method" header={translateText("روش", language)} />
+          <Column header={translateText("زمان وقوع رخداد", language)} body={(log: InvocationLog) => <time dateTime={log.occurredAtUtc}>{fmtUtcDate(log.occurredAtUtc)}</time>} />
+          <Column header={translateText("زمان پایان ارسال", language)} body={(log: InvocationLog) =>
+            <time dateTime={effectiveInvocationCompletedAt(log)}>{fmtUtcDate(effectiveInvocationCompletedAt(log))}</time>} />
+          <Column header={translateText("مدت ارسال", language)} body={(log: InvocationLog) => <bdi>{fmtSendDuration(log.occurredAtUtc, effectiveInvocationCompletedAt(log))}</bdi>} />
+          <Column field="attempt" header={translateText("تلاش", language)} />
+          <Column header={translateText("پاسخ", language)} body={(log: InvocationLog) =>
+            <span className="grid-summary" dir="auto" title={log.error || log.responseBody || ""}>{log.error || log.responseBody || translateText("بدون پاسخ متنی", language)}</span>} />
+          <Column header={translateText("عملیات", language)} body={(log: InvocationLog) => log.status === "Failed" &&
+            <button type="button" className="grid-link" onClick={() => void api.retryInvocationJob(log.jobId).then(() => logs.refetch())}>{translateText("تلاش مجدد", language)}</button>} />
+        </DataTable>
+      </section>
     </>
   );
 }
@@ -6649,24 +6630,12 @@ function SettingsPage() {
               </div>
               <Download size={18} />
             </div>
-            <div className="model-list inventory">
-              {models.data?.map((model) => (
-                <div key={model.relativePath}>
-                  <b>{model.name}</b>
-                  <span>
-                    {model.module} ·{" "}
-                    {model.packaged ? "HSH package" : "legacy ONNX"}
-                  </span>
-                </div>
-              ))}
-              {!models.data?.length && (
-                <Empty
-                  icon={Database}
-                  title="مدلی پیدا نشد"
-                  text="مدل‌ها را کنار executable سرویس قرار دهید."
-                />
-              )}
-            </div>
+            <DataTable className="app-grid" value={models.data ?? []} dataKey="relativePath" size="small" showGridlines rowHover
+              tableStyle={{ minWidth: '420px' }} aria-label="Model inventory" emptyMessage={translateText("مدلی پیدا نشد", language)}>
+              <Column field="name" header={translateText("مدل", language)} body={(model: ModelInfo) => <bdi>{model.name}</bdi>} />
+              <Column field="module" header={language === "fa" ? "ماژول" : "Module"} />
+              <Column header={language === "fa" ? "قالب" : "Format"} body={(model: ModelInfo) => model.packaged ? "HSH package" : "legacy ONNX"} />
+            </DataTable>
           </section>
         </div>
       )}

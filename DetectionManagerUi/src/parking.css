@@ -1,0 +1,113 @@
+.parking-layout {
+  display: grid;
+  grid-template: "view cameras" auto / minmax(0, 1fr) clamp(220px, 26%, 310px);
+  gap: 14px;
+  align-items: start;
+  direction: ltr;
+}
+.parking-layout h2, .parking-layout h3 { margin: 0; font-size: 15px; color: var(--text); }
+.parking-cameras { grid-area: cameras; min-width: 0; overflow: hidden; }
+.parking-main { grid-area: view; min-width: 0; overflow: hidden; }
+.parking-list-head, .parking-head, .parking-spots { padding: 14px 16px; }
+.parking-list-head, .parking-head { border-bottom: 1px solid var(--border); }
+.parking-head, .parking-spots-head, .parking-spot-list { display: flex; align-items: center; gap: 8px; }
+.parking-head button svg { width: 14px; height: 14px; }
+.parking-camera-list { max-height: 65vh; overflow-y: auto; }
+.parking-camera {
+  display: flex; align-items: center; gap: 11px; width: 100%; padding: 13px 15px;
+  border: 0; border-bottom: 1px solid var(--border); border-inline-start: 3px solid transparent;
+  text-align: start; color: var(--text); background: transparent; cursor: pointer;
+}
+.parking-camera:last-child { border-bottom: 0; }
+.parking-camera > svg { flex: 0 0 auto; color: var(--muted); }
+.parking-camera span { min-width: 0; display: grid; gap: 4px; }
+.parking-camera b { overflow-wrap: anywhere; font-size: 14px; }
+.parking-camera small, .parking-head time, .parking-guidance, .parking-spots-head > span { color: var(--muted); font-size: 11px; }
+.parking-camera.active { background: var(--primary-soft); border-inline-start-color: var(--primary); }
+.parking-camera:disabled { cursor: default; }
+.parking-camera:enabled:hover { background: var(--surface-hover); }
+.parking-head, .parking-spots-head { justify-content: space-between; flex-wrap: wrap; }
+.parking-image-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.parking-define[aria-pressed="true"] { box-shadow: inset 0 0 0 2px currentColor; }
+.parking-head time { display: inline-block; margin-top: 4px; }
+.parking-fields {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px,100%), 1fr)); gap: 10px 12px;
+  margin: 0; padding: 13px 16px; border: 0; border-bottom: 1px solid var(--border); min-width: 0;
+}
+.parking-fields[hidden] { display: none; }
+.parking-editor-tabs {
+  display: flex; flex-wrap: wrap; gap: 4px; padding: 0 16px; border-bottom: 1px solid var(--border);
+}
+.parking-editor-tabs > button {
+  padding: 10px 12px; color: var(--muted); font: inherit; background: transparent; cursor: pointer;
+  border: 0; border-bottom: 2px solid transparent;
+}
+.parking-editor-tabs > button[aria-pressed="true"] { color: var(--primary); border-bottom-color: var(--primary); }
+.parking-fields > .camera-source-fields { grid-column: 1 / -1; }
+.parking-fields label { display: grid; gap: 5px; color: var(--muted); font-size: 11px; }
+.parking-fields label.check-field { display: flex; align-items: center; gap: 6px; }
+.parking-fields label.check-inline { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.parking-fields input:not([type="checkbox"]), .parking-fields select, .parking-name-editor input {
+  width: 100%; min-width: 0; padding: 7px 8px; color: var(--text); border-radius: 4px; border: 1px solid var(--border);
+  background: var(--surface-2); font: inherit; font-size: 12px;
+}
+.parking-image-frame { background: #101318; display: grid; justify-items: center; }
+.parking-image { position: relative; max-width: 100%; width: fit-content; overflow: hidden; line-height: 0; }
+.parking-image img, .parking-image canvas { display: block; width: auto; height: auto; max-width: 100%; max-height: 67vh; margin: 0; user-select: none; }
+.parking-image[hidden], .parking-image canvas[hidden] { display: none; }
+.parking-live-status { position: absolute; top: 5px; right: 5px; padding: 3px 6px; border-radius: 3px; background: #15191edb; color: white; font-size: 11px; line-height: 1.4; pointer-events: none; }
+.parking-image-hit { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: transparent; cursor: crosshair; }
+.parking-vehicle-box { position: absolute; box-sizing: border-box; border: 2px solid #ffc95e; pointer-events: none; }
+.parking-point {
+  position: absolute; transform: translate(-50%, -50%); appearance: none; padding: 0; border: 2px solid #fff; cursor: pointer;
+  border-radius: 50%; width: 14px; height: 14px; box-shadow: 0 1px 5px #000b; background: #818a98; z-index: 1;
+}
+.parking-point.edit { background: #398cf6; cursor: grab; touch-action: none; }
+.parking-point.selected { outline: 2px solid #75b9ff; outline-offset: 3px; z-index: 2; }
+.parking-point[data-occupancy="occupied"] { background: #e64958; }
+.parking-point[data-occupancy="empty"] { background: #28a972; }
+.parking-point-name {
+  position: absolute; bottom: calc(100% + 3px); left: 3px; color: white; background: #15191edb;
+  line-height: 1.4; padding: 2px 5px; border-radius: 3px; font-size: 10px; white-space: nowrap; max-width: 120px;
+  text-overflow: ellipsis; overflow: hidden;
+}
+.parking-point-name.inward { left: auto; right: 3px; }
+.parking-point-name.below { top: calc(100% + 3px); bottom: auto; }
+.parking-point-editor { position: absolute; z-index: 3; width: min(174px, calc(100% - 8px)); max-height: calc(100% - 8px); display: flex; }
+.parking-name-editor {
+  box-sizing: border-box; display: flex; flex-direction: column; min-width: 0; width: 100%; max-width: 174px;
+  padding: 5px; gap: 4px; background: var(--surface); color: var(--text); border: 1px solid var(--border);
+  border-radius: 6px; box-shadow: 0 2px 9px #0005; line-height: 1.35;
+}
+.parking-name-row { overflow: auto; min-height: 0; }
+.parking-name-editor input { box-sizing: border-box; padding: 5px 7px; }
+.parking-name-actions { display: flex; flex: none; justify-content: flex-end; gap: 3px; }
+.parking-name-actions .button { padding: 3px 6px; min-height: 25px; font-size: 11px; }
+.parking-name-error { display: block; padding-block-start: 4px; color: var(--red); font-size: 11px; }
+.parking-empty { padding: 22px 10px; display: grid; justify-items: center; align-content: center; gap: 10px; font-size: 12px; color: var(--muted); }
+.parking-empty-image { min-height: 210px; background: var(--surface-2); }
+.parking-spots-head small { font-size: 11px; color: var(--muted); }
+.parking-spot-list { flex-wrap: wrap; margin-top: 8px; }
+.parking-spot-chip { padding: 4px 8px; color: var(--text); border: 1px solid var(--border); border-radius: 4px; background: var(--surface-2); font-size: 11px; overflow-wrap: anywhere; }
+button.parking-spot-chip { cursor: pointer; }
+.parking-spot-chip.active { border-color: var(--primary); }
+.parking-spot-chip[data-occupancy="occupied"] { border-inline-start: 3px solid #e64958; }
+.parking-spot-chip[data-occupancy="empty"] { border-inline-start: 3px solid #28a972; }
+.parking-error { margin: 10px 16px; font-size: 12px; color: var(--red); }
+.parking-history-head, .parking-history-pages { display: flex; align-items: center; gap: 8px; padding: 12px 16px; }
+.parking-history-head { justify-content: space-between; }
+.parking-history-dates { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 8px 16px; }
+.parking-date-field { display: inline-flex; align-items: center; gap: 6px; }
+.parking-date-field input { width: 9em; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-2); color: var(--text); padding: 6px 8px; font: inherit; }
+.parking-merge-minutes > div { display: inline-flex; align-items: center; gap: 3px; }
+.parking-merge-minutes input { width: 4.5em; text-align: center; }
+.parking-merge-minutes button { min-width: 28px; justify-content: center; }
+.parking-date-field select { border: 1px solid var(--border); border-radius: 4px; background: var(--surface-2); color: var(--text); padding: 6px; font: inherit; }
+.parking-history-pages { justify-content: flex-end; }
+.parking-history time { display: inline-block; min-width: 7em; }
+.parking-history-state { white-space: nowrap; border-inline-start: 3px solid #e64958; padding-inline-start: 5px; }
+.parking-history-state[data-occupancy="empty"] { border-color: #28a972; }
+@media (max-width: 780px) {
+  .parking-layout { grid-template: "cameras" auto "view" auto / minmax(0, 1fr); }
+  .parking-camera-list { max-height: 180px; }
+}

@@ -10,23 +10,27 @@ through reflection without launching the application UI.
 Run from the repository root in a dedicated build directory:
 
 ```powershell
-dotnet restore tests/CooldownAudit/CooldownAudit.csproj --artifacts-path .codex-build/cooldown-audit-artifacts
-dotnet build tests/CooldownAudit/CooldownAudit.csproj --no-restore --artifacts-path .codex-build/cooldown-audit-artifacts
-dotnet .codex-build/cooldown-audit-artifacts/bin/CooldownAudit/debug/CooldownAudit.dll
+dotnet restore tests/CooldownAudit/CooldownAudit.csproj --artifacts-path .codex-build/verify
+dotnet build tests/CooldownAudit/CooldownAudit.csproj --no-restore --artifacts-path .codex-build/verify
+dotnet .codex-build/verify/bin/CooldownAudit/debug/CooldownAudit.dll
 ```
 
-The executable prints every assertion, writes `test-data/<run-id>/results.json`,
+The executable prints every assertion, replaces `test-results/cooldown-audit.json`,
 and returns a nonzero exit code when an intended-behavior assertion fails.
 The assertions express the required behavior and fail if the original bugs return.
+Both runners delete their own synthetic `test-data/<run-id>` directory when they
+exit. Set `HSH_KEEP_TEST_DATA=1` only while debugging a fixture. See
+[workspace maintenance](../../docs/WORKSPACE-MAINTENANCE.md) for safe cleanup.
 
 The service checks also cover the rejected-plate archive. They verify the box-confidence cutoff at its boundary, recording on/off, same-track cooldown, and retention of the first observation's images. The delivery checks distinguish a committed event from the later notification that its JPEGs are available.
 
 The [ScenarioFlow runner](../ScenarioFlow/Program.cs) provides focused checks from the repository root:
 
 ```powershell
-dotnet run --project tests/ScenarioFlow -- --supplementary-ocr
-dotnet run --project tests/ScenarioFlow -- --rejected-plate-storage
-dotnet run --project tests/ScenarioFlow -- --live-artifacts
+dotnet build tests/ScenarioFlow --artifacts-path .codex-build/verify
+dotnet .codex-build/verify/bin/ScenarioFlow/debug/ScenarioFlow.dll --supplementary-ocr
+dotnet .codex-build/verify/bin/ScenarioFlow/debug/ScenarioFlow.dll --rejected-plate-storage
+dotnet .codex-build/verify/bin/ScenarioFlow/debug/ScenarioFlow.dll --live-artifacts
 ```
 
 These exercise OCR completion and single-frame fallback, the separate archive's storage and API, and live delivery of images for committed records, respectively.

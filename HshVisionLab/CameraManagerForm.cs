@@ -86,7 +86,7 @@ public sealed class CameraManagerForm : Form
             {
                 int row = _grid.Rows.Add(
                     camera.Settings.Name,
-                    camera.Settings.SourceUrl,
+                    CameraPropertiesEditor.SourceLabel(camera.Settings.SourceUrl),
                     camera.IsRunning ? "RUNNING" : "STOPPED",
                     camera.IsRunning ? camera.ProcessingFps.ToString("0.0") : "--",
                     camera.IsRunning ? UiLocalization.T("Stop") : UiLocalization.T("Start"),

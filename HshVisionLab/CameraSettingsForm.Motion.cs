@@ -10,7 +10,6 @@ public sealed partial class CameraSettingsForm
         var edit = MakeButton("Motion settings", Color.SteelBlue);
         edit.Click += (_, _) => EditMotionSettings();
         AddRow(table, "Motion direction", edit);
-        _processingToolTip.SetToolTip(edit, UiLocalization.T("Requires a stable track ID. Stationary direction = 0."));
     }
 
     private void EditMotionSettings()

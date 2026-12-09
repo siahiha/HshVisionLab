@@ -14,6 +14,7 @@
 <پوشهٔ اجرای HshDetectionService.exe>\
  ├── config\
  │    ├── settings.json
+ │    ├── parking.json
  │    ├── service-settings.json
  │    └── settings.backup.*.json
  ├── database\
@@ -27,7 +28,8 @@
  │    └── license.hshlic
  ├── media\
  │    ├── event-artifacts\
- │    └── rejected-plate-artifacts\
+ │    ├── rejected-plate-artifacts\
+ │    └── parking\
  └── logs\
 ```
 
@@ -45,6 +47,10 @@
 - processing itemها
 - گزینه‌های Plate/Face
 - motion و capture
+
+### `parking.json`
+
+سرویس در `config/parking.json` نام، کد اختیاری، وضعیت فعال، فاصلهٔ اتصال مجدد و منبع تصویر را برای هر دوربین پارکینگ ذخیره می‌کند. منبع می‌تواند دوربین موجود، RTSP، دوربین USB میزبان یا عکس تکی باشد. نوع رصد، مدل، جایگاه‌ها، فاصلهٔ نمونه‌برداری و حدهای تأیید در همان رکورد ذخیره می‌شوند. وضعیت تأییدشدهٔ جایگاه‌ها در پایگاه رخدادها نگه‌داری می‌شود. [تنظیمات دوربین پارکینگ](../PARKING.fa.md)
 
 ### `service-settings.json`
 
@@ -91,6 +97,14 @@ FaceSamples، PalmSamples و PersonPlates را نیز پاک می‌کند.
 رخدادهای عادی در `DetectionEvents`، ارجاع سناریو به تشخیص‌ها در `ScenarioDetections` و شمار مشاهدات تکراری در `RecordSightings` نگه‌داری می‌شوند. `InvocationJobs` و `InvocationLogs` به ارسال‌ها و سابقهٔ اجرای آن‌ها تعلق دارند.
 
 خوانش‌های ردشدهٔ پلاک جدول و شمارهٔ ترتیبی مستقل در `RejectedPlateDetections` دارند. فایل‌های JPEG هر دو بایگانی در زیرپوشهٔ تاریخ محلی رخداد و سپس شناسهٔ رخداد قرار می‌گیرند. [قرارداد تصویر و رویداد](07-DETECTION-EVENT-CONTRACT.md) و [عملیات حذف و نگهداری](10-DATABASE-MAINTENANCE.md)
+
+| جدول پارکینگ | کاربرد |
+| --- | --- |
+| `parking_spot_checkpoints` | آخرین وضعیت تأییدشده و زمان آن به‌ازای زوج `camera_id` و `spot_id`. اولین تأیید همین‌جا ثبت می‌شود. سرویس در شروع رصد برای مقدار اولیهٔ هر جایگاه این جدول را می‌خواند. |
+| `parking_spot_events` | یک ردیف برای هر تغییر تأییدشده، همراه شناسه و نام دوربین و جایگاه در زمان رویداد، وضعیت جدید، زمان اولین مشاهده و زمان تأیید. `period_id` مشترک، پُر و خالی شدن در یک دورهٔ پارک را به هم مرتبط می‌کند. |
+| `parking_pending_photos` | نگه‌داری موقت JPEG تا نوشتن فایل در `media/parking`. پس از نوشتن فایل، دادهٔ موقت حذف می‌شود. |
+
+تغییر وضعیت و به‌روزرسانی آخرین وضعیت در یک تراکنش ثبت می‌شوند. مقدار `photo_path` نسبت به پوشهٔ `media/parking` است. رکورد خالی شدن به عکس همان دورهٔ پارک ارجاع می‌دهد. [راهنمای گزارش پارکینگ](../PARKING.fa.md)
 
 دیتابیس رخداد نباید در transactionهای inference یا Identity Database قفل ایجاد کند.
 

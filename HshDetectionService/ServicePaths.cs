@@ -32,6 +32,7 @@ public sealed class ServicePaths
     public string RejectedPlateArtifactDirectory { get; }
     public string LogDirectory { get; }
     public string DetectionSettingsPath => Path.Combine(ConfigDirectory, "settings.json");
+    public string ParkingSettingsPath => Path.Combine(ConfigDirectory, "parking.json");
     public string ServiceSettingsPath => Path.Combine(ConfigDirectory, "service-settings.json");
     public string FaceDatabasePath => Path.Combine(DatabaseDirectory, "face-database.db");
     public string PalmDatabasePath => Path.Combine(DatabaseDirectory, "palm-database.db");

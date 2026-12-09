@@ -25,6 +25,8 @@ internal static class MaterialIconRenderer
         ["bolt"] = '\uea0b',
         ["language"] = '\ue894',
         ["view_module"] = '\ue8f0',
+        ["local_parking"] = '\ue54f',
+        ["videocam"] = '\ue04b',
         ["settings"] = '\ue8b8',
         ["refresh"] = '\ue5d5',
         ["close"] = '\ue5cd'

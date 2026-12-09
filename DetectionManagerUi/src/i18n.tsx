@@ -1,10 +1,21 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { addLocale, localeOptions, PrimeReactProvider, type LocaleOptions } from "primereact/api";
+
+const gridAria = {
+  ...(localeOptions("en") as LocaleOptions).aria,
+  expandLabel: "نمایش جزئیات",
+  collapseLabel: "بستن جزئیات",
+  selectRow: "انتخاب رکورد",
+  unselectRow: "لغو انتخاب رکورد",
+};
+addLocale("fa", { emptyMessage: "رکوردی ثبت نشده است", aria: gridAria });
 
 export type Language = "fa" | "en";
 
 const storageKey = "hsh-vision-language";
 
 const english: Record<string, string> = {
+  "کنترل جای پارک‌ها": "Parking control",
   "تم روز": "Light theme",
   "تم شب": "Dark theme",
   "سرویس تشخیص": "Detection Service",
@@ -31,6 +42,10 @@ const english: Record<string, string> = {
   "تکرار بر اساس هویت محور اصلی است؛ تغییر چهره یا موارد همراه، کولدون همان محور را دور نمی‌زند. موارد اجباری همچنان باید حاضر باشند. ۰ یعنی بدون محدودیت": "Repeat suppression uses the primary identity; changing a face or another companion does not bypass its cooldown. All required components must still be present. 0 means no limit",
   "نمای کلی": "Overview",
   "مدیریت دوربین‌ها": "Cameras",
+  "مشخصات دوربین": "Camera properties",
+  "پردازش‌ها": "Processing",
+  "نمایش تشخیص‌ها": "Detection overlays",
+  "فاصلهٔ اتصال مجدد باید بین ۱ تا ۱۲۰ ثانیه باشد.": "Reconnect delay must be between 1 and 120 seconds.",
   "مدیریت افراد": "People management",
   "تاریخچه تشخیص": "Detection history",
   "تشخیص نادرست": "Rejected plates",
@@ -170,7 +185,6 @@ const english: Record<string, string> = {
   "برای شروع یک منبع تصویر اضافه کنید.": "Add a video source to begin.",
   "یک دوربین را انتخاب کنید": "Select a camera",
   "افزودن دوربین": "Add camera",
-  "منبع RTSP، وب‌کم (مثلاً 0) یا فایل ویدئویی": "RTSP source, webcam (for example 0), or video file",
   "نام": "Name",
   "نام دوربین": "Camera name",
   "نام دوربین الزامی است.": "Camera name is required.",
@@ -975,7 +989,10 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
     [language],
   );
 
-  return <LanguageContext.Provider value={value}>{children}</LanguageContext.Provider>;
+  const gridConfig = useMemo(() => ({ locale: language, ripple: false }), [language]);
+  return <LanguageContext.Provider value={value}>
+    <PrimeReactProvider value={gridConfig}>{children}</PrimeReactProvider>
+  </LanguageContext.Provider>;
 }
 
 export function useLanguage() {

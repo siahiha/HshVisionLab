@@ -5,6 +5,7 @@ import App from './App'
 import { LanguageProvider } from './i18n'
 import './styles.css'
 import './theme.css'
+import './dataGrid.css'
 
 const client = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } } })
 

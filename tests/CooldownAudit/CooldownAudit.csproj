@@ -8,6 +8,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Support/TestDataDirectory.cs" Link="TestDataDirectory.cs" />
     <ProjectReference Include="../../HshDetectionService/HshDetectionService.csproj" />
     <!-- Compile the actual desktop policy without launching the desktop application. -->
     <Compile Include="../../HshVisionLab/DesktopFeatures.cs" Link="Production/DesktopFeatures.cs" />

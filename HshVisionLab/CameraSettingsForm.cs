@@ -9,9 +9,8 @@ public sealed partial class CameraSettingsForm : Form
 {
     private readonly CameraSettings _settings;
     private readonly IReadOnlyList<ProcessingModuleDescriptor> _processingModules;
-    private readonly TextBox _txtName = new();
-    private readonly TextBox _txtSource = new();
-    private readonly ComboBox _cmbTransport = new();
+    private readonly CameraPropertiesEditor _cameraProperties;
+    private readonly TabPage _cameraTab = new("Camera properties");
     private readonly ComboBox _cmbModel = new();
     private readonly ComboBox _cmbInputSize = new();
     private readonly ComboBox _cmbPreprocessing = new();
@@ -50,7 +49,6 @@ public sealed partial class CameraSettingsForm : Form
     private readonly NumericUpDown _numPalmEventCooldown = new();
     private readonly NumericUpDown _numPlateEventCooldown = new();
     private readonly CheckBox _chkPlateEnabled = new();
-    private readonly CheckBox _chkCameraEnabled = new();
     private readonly CheckBox _chkCharacterRecognition = new();
     private readonly CheckBox _chkSupplementaryOcr = new();
     private readonly CheckBox _chkFaceEnabled = new();
@@ -61,7 +59,6 @@ public sealed partial class CameraSettingsForm : Form
     private readonly ComboBox _cmbAddProcessing = new();
     private readonly Button _btnAddProcessing = new();
     private readonly Button _btnRemoveProcessing = new();
-    private readonly ToolTip _processingToolTip = new();
     private readonly List<(Control Label, Control Value)> _plateProperties = [];
     private readonly List<(Control Label, Control Value)> _faceProperties = [];
     private readonly List<(Control Label, Control Value)> _palmProperties = [];
@@ -86,7 +83,6 @@ public sealed partial class CameraSettingsForm : Form
     private readonly NumericUpDown _numGenericThreads = new();
     private readonly CheckBox _chkGenericEnabled = new();
     private readonly PropertyGrid _genericOptions = new();
-    private readonly NumericUpDown _numReconnect = new();
     private readonly CheckBox _chkDrawBoxes = new();
     private readonly NumericUpDown _numDetectionOverlayHold = new();
     private readonly CheckBox _chkMotionGate = new();
@@ -129,8 +125,11 @@ public sealed partial class CameraSettingsForm : Form
     public CameraSettingsForm(
         CameraSettings source,
         bool isNew,
-        IEnumerable<ProcessingModuleDescriptor>? processingModules = null)
+        IEnumerable<ProcessingModuleDescriptor>? processingModules = null,
+        Func<string, string, IFrameSource?>? findRunningSource = null,
+        Func<string, string, CancellationToken, Task<byte[]?>?>? testActiveParkingCamera = null)
     {
+        _cameraProperties = new CameraPropertiesEditor(findRunningSource, testActiveParkingCamera: testActiveParkingCamera);
         _settings = source.Clone();
         _settings.EnsureProcessingDefaults();
         _processingModules = (processingModules ?? [])
@@ -200,23 +199,25 @@ public sealed partial class CameraSettingsForm : Form
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         var tabs = new TabControl { Dock = DockStyle.Fill };
-        var generalTab = new TabPage("General") { BackColor = BackColor, ForeColor = ForeColor, Padding = new Padding(8) };
+        _cameraTab.BackColor = BackColor;
+        _cameraTab.ForeColor = ForeColor;
+        _cameraTab.Controls.Add(_cameraProperties);
+        var processingSettingsTab = new TabPage("Processing settings") { BackColor = BackColor, ForeColor = ForeColor, Padding = new Padding(8) };
         var processingTab = new TabPage("Processing") { BackColor = BackColor, ForeColor = ForeColor, Padding = new Padding(8) };
-        tabs.TabPages.Add(generalTab);
+        tabs.TabPages.Add(_cameraTab);
         tabs.TabPages.Add(processingTab);
+        var processingTabs = new TabControl { Dock = DockStyle.Fill };
+        var roiTab = new TabPage("ROI tasks") { BackColor = BackColor, ForeColor = ForeColor, Padding = new Padding(4) };
+        processingTabs.TabPages.Add(processingSettingsTab);
+        processingTabs.TabPages.Add(roiTab);
+        processingTab.Controls.Add(processingTabs);
         tabs.SelectedIndexChanged += (_, _) =>
         {
-            if (tabs.SelectedTab == generalTab) RefreshRecognitionList();
+            if (tabs.SelectedTab == processingTab) RefreshRecognitionList();
         };
 
         var generalScroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
         var general = CreateSettingsTable();
-        AddSection(general, "Camera connection");
-        AddRow(general, "Camera name", _txtName);
-        AddRow(general, "RTSP / camera source", _txtSource);
-        AddRow(general, "Enable camera", ConfigureCheckBox(_chkCameraEnabled));
-        AddRow(general, "RTSP transport", ConfigureCombo(_cmbTransport, "TCP", "UDP"));
-        AddRow(general, "Reconnect delay (seconds)", ConfigureNumber(_numReconnect, 1, 120, 1, 0));
         AddSection(general, "Performance");
         AddRow(general, "Draw boxes and labels", ConfigureCheckBox(_chkDrawBoxes));
         AddRow(general, "Detection overlay hold (ms)", ConfigureNumber(_numDetectionOverlayHold, 0, 60000, 100, 0));
@@ -232,7 +233,7 @@ public sealed partial class CameraSettingsForm : Form
         AddRow(general, "Idle detection FPS", ConfigureNumber(_numIdleDetectionFps, 0, 30, 1, 0));
         BuildCompletionGeneral(general);
         generalScroll.Controls.Add(general);
-        generalTab.Controls.Add(generalScroll);
+        processingSettingsTab.Controls.Add(generalScroll);
 
         var processingSplit = new SplitContainer
         {
@@ -241,35 +242,8 @@ public sealed partial class CameraSettingsForm : Form
             FixedPanel = FixedPanel.None
         };
         _processingSplit = processingSplit;
-        var processingListPanel = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            ColumnCount = 1,
-            RowCount = 3,
-            Padding = new Padding(4)
-        };
-        processingListPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
-        processingListPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        processingListPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        var processingTitle = new Label
-        {
-            Dock = DockStyle.Fill,
-            AutoSize = false,
-            Text = "ROI processing targets  •  ROIs run in parallel; choose task mode per ROI",
-            TextAlign = ContentAlignment.MiddleLeft,
-            Font = new Font("Segoe UI", 10F, FontStyle.Bold),
-            ForeColor = Color.FromArgb(95, 175, 255)
-        };
-        var processingTreePanel = ConfigureProcessingList();
         var processingAddPanel = ConfigureProcessingAdd();
-        processingListPanel.Controls.Add(processingAddPanel, 0, 0);
-        processingListPanel.Controls.Add(processingTitle, 0, 1);
-        processingListPanel.Controls.Add(processingTreePanel, 0, 2);
-        processingListPanel.Controls.SetChildIndex(processingAddPanel, 0);
-        processingListPanel.Controls.SetChildIndex(processingTitle, 1);
-        processingListPanel.Controls.SetChildIndex(processingTreePanel, 2);
-        processingSplit.Panel1.Controls.Add(processingListPanel);
-        processingSplit.Panel1.Controls.SetChildIndex(processingListPanel, 0);
+        processingSplit.Panel1.Controls.Add(ConfigureProcessingList());
 
         var propertyScroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
         _processingPropertyScroll = propertyScroll;
@@ -307,7 +281,7 @@ public sealed partial class CameraSettingsForm : Form
         AddRow(properties, "Supplementary OCR", ConfigureCheckBox(_chkSupplementaryOcr));
         AddRow(properties, "Recognition model", ConfigureCombo(_cmbCharacterModel));
         AddRow(properties, "Recognition FPS per tracked plate", ConfigureNumber(_numCharacterMaxFps, 0, 30, 1, 0));
-        AddSection(properties, "FACE DETECTION  •  YuNet finds face boxes");
+        AddSection(properties, "Face detection");
         AddRow(properties, "Enabled", ConfigureCheckBox(_chkFaceEnabled));
         AddRow(properties, "Detection model", ConfigureCombo(_cmbFaceModel));
         AddRow(properties, "Input size", ConfigureCombo(_cmbFaceInputSize));
@@ -316,7 +290,7 @@ public sealed partial class CameraSettingsForm : Form
         AddRow(properties, "NMS IoU", ConfigureNumber(_numFaceNms, 0.05m, 0.90m, 0.05m, 2));
         AddRow(properties, "Max candidate faces", ConfigureNumber(_numFaceTopK, 1, 10000, 100, 0));
 
-        AddSection(properties, "FACE IDENTIFICATION  •  SFace compares identity");
+        AddSection(properties, "Face identification");
         AddRow(properties, "Enable identification", ConfigureCheckBox(_chkFaceRecognition));
         AddRow(properties, "Recognition model (SFace)", ConfigureCombo(_cmbFaceRecognitionModel));
         AddRow(properties, "Known-person threshold", ConfigureNumber(_numFaceRecognitionThreshold, 0.05m, 0.99m, 0.01m, 2));
@@ -330,7 +304,7 @@ public sealed partial class CameraSettingsForm : Form
         AddRow(properties, "Tracking IoU", ConfigureNumber(_numFaceIou, 0.05m, 0.90m, 0.05m, 2));
         AddRow(properties, "Track max misses", ConfigureNumber(_numFaceTrackMisses, 1, 60, 1, 0));
 
-        AddSection(properties, "PALM DETECTION  •  BlazePalm or RTMDet localizes palms");
+        AddSection(properties, "Palm detection");
         AddRow(properties, "Enabled", ConfigureCheckBox(_chkPalmEnabled));
         AddRow(properties, "Detection model", ConfigureCombo(_cmbPalmDetectorModel));
         AddRow(properties, "Input size", ConfigureCombo(_cmbPalmDetectorInputSize, "192", "320"));
@@ -338,7 +312,7 @@ public sealed partial class CameraSettingsForm : Form
         AddRow(properties, "NMS IoU", ConfigureNumber(_numPalmNms, 0.05m, 0.90m, 0.05m, 2));
         AddRow(properties, "Max hands", ConfigureNumber(_numPalmMaxHands, 1, 10, 1, 0));
 
-        AddSection(properties, "PALM IDENTIFICATION  •  CCNet or PPNet compares palm identity");
+        AddSection(properties, "Palm identification");
         AddRow(properties, "Enable identification", ConfigureCheckBox(_chkPalmRecognition));
         AddRow(properties, "Recognition model", ConfigureCombo(_cmbPalmRecognitionModel));
         AddRow(properties, "Recognition input size", ConfigureCombo(_cmbPalmRecognitionInputSize, "64", "96", "128", "160", "224", "256"));
@@ -353,7 +327,7 @@ public sealed partial class CameraSettingsForm : Form
         AddRow(properties, "Tracking IoU", ConfigureNumber(_numPalmIou, 0.05m, 0.90m, 0.05m, 2));
         AddRow(properties, "Track max misses", ConfigureNumber(_numPalmTrackMisses, 1, 60, 1, 0));
 
-        AddSection(properties, "MODULE OPTIONS  •  custom processing");
+        AddSection(properties, "Module options");
         AddRow(properties, "Enabled", ConfigureCheckBox(_chkGenericEnabled));
         AddRow(properties, "Max processing FPS", ConfigureNumber(_numGenericMaxFps, 1, 30, 1, 0));
         AddRow(properties, "Threads (ONNX Runtime IntraOp)", ConfigureNumber(
@@ -386,14 +360,20 @@ public sealed partial class CameraSettingsForm : Form
         processingSplit.Panel2.Controls.Add(propertyScroll);
         processingSplit.Panel2.Controls.Add(routingTable);
         processingSplit.Panel2.Controls.SetChildIndex(propertyScroll, 0);
-        processingTab.Controls.Add(processingSplit);
+        roiTab.Controls.Add(processingSplit);
+        processingTabs.SelectedIndexChanged += (_, _) =>
+        {
+            if (processingTabs.SelectedTab == roiTab) ConfigureProcessingLayout();
+            else RefreshRecognitionList();
+        };
         root.Controls.Add(tabs, 0, 0);
 
         var buttons = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
             AutoSize = true,
-            FlowDirection = FlowDirection.RightToLeft,
+            RightToLeft = RightToLeft.No,
+            FlowDirection = UiLocalization.IsPersian ? FlowDirection.LeftToRight : FlowDirection.RightToLeft,
             Padding = new Padding(0, 12, 0, 0)
         };
         var btnOk = MakeButton("Save", Color.FromArgb(0, 122, 204));
@@ -406,6 +386,18 @@ public sealed partial class CameraSettingsForm : Form
         buttons.Controls.Add(btnOk);
         buttons.Controls.Add(btnCancel);
         buttons.Controls.Add(btnRestoreDefaults);
+        buttons.Controls.Add(processingAddPanel);
+        buttons.Controls.Add(_recognitionActions);
+        void SetActions()
+        {
+            bool processing = tabs.SelectedTab == processingTab;
+            btnRestoreDefaults.Visible = processing;
+            processingAddPanel.Visible = processing && processingTabs.SelectedTab == roiTab;
+            _recognitionActions.Visible = processing && processingTabs.SelectedTab == processingSettingsTab;
+        }
+        tabs.SelectedIndexChanged += (_, _) => SetActions();
+        processingTabs.SelectedIndexChanged += (_, _) => SetActions();
+        SetActions();
         root.Controls.Add(buttons, 0, 1);
 
         Controls.Add(root);
@@ -570,17 +562,12 @@ public sealed partial class CameraSettingsForm : Form
         _btnRemoveProcessing.Cursor = Cursors.Hand;
         _btnAddProcessing.AccessibleName = "Add processing";
         _btnRemoveProcessing.AccessibleName = "Remove selected processing";
-        _processingToolTip.SetToolTip(_cmbAddProcessing, "Select processing type");
-        _processingToolTip.SetToolTip(_btnAddProcessing, "Add selected processing to the selected ROI");
-        _processingToolTip.SetToolTip(_btnRemoveProcessing, "Remove selected processing from the selected ROI");
         _btnAddProcessing.Click += (_, _) => AddProcessing();
-        _btnRemoveProcessing.Click += (_, _) => RemoveProcessing();
+        _btnRemoveProcessing.Click += async (_, _) => await RemoveProcessingAsync();
         var panel = new FlowLayoutPanel
         {
-            Dock = DockStyle.Fill,
-            AutoSize = false,
-            WrapContents = true,
-            AutoScroll = true,
+            AutoSize = true,
+            WrapContents = false,
             FlowDirection = FlowDirection.LeftToRight,
             Padding = new Padding(0, 4, 0, 0)
         };
@@ -652,10 +639,11 @@ public sealed partial class CameraSettingsForm : Form
         SelectProcessingItem(items[^1]);
     }
 
-    private void RemoveProcessing()
+    private async Task RemoveProcessingAsync()
     {
         if (!CommitSelectedProperties()) return;
         if (_trvProcessing.SelectedNode?.Tag is not ProcessingNode node) return;
+        if (!await DeleteConfirmation.ConfirmAsync(this, node.Item.Name) || IsDisposed) return;
         GetItems(node.Target).Remove(node.Item);
         RefreshProcessingList();
     }
@@ -697,8 +685,8 @@ public sealed partial class CameraSettingsForm : Form
             _chkSelectedRoiEnabled.Checked = _selectedTarget.Roi.Enabled;
         }
 
-        _btnAddProcessing.Enabled = _selectedTarget is not null;
-        _btnRemoveProcessing.Enabled = _selectedProcessing is not null;
+        _cmbAddProcessing.Visible = _btnAddProcessing.Visible = _selectedTarget is not null;
+        _btnRemoveProcessing.Visible = _selectedProcessing is not null;
         if (_processingPropertyScroll is not null) _processingPropertyScroll.AutoScrollPosition = Point.Empty;
     }
 
@@ -974,10 +962,7 @@ public sealed partial class CameraSettingsForm : Form
 
     private void LoadValues()
     {
-        _txtName.Text = _settings.Name;
-        _txtSource.Text = _settings.SourceUrl;
-        _chkCameraEnabled.Checked = _settings.Enabled;
-        _cmbTransport.SelectedItem = _settings.Transport;
+        _cameraProperties.LoadCamera(_settings);
         LoadModels();
         LoadCharacterModels();
         LoadFaceModels();
@@ -987,7 +972,6 @@ public sealed partial class CameraSettingsForm : Form
         _settings.EnsureProcessingDefaults();
         _numThreads.Value = Math.Clamp(_settings.Threads, 1, (int)_numThreads.Maximum);
         RefreshProcessingList();
-        _numReconnect.Value = Math.Clamp(_settings.ReconnectDelaySec, 1, 120);
         _chkDrawBoxes.Checked = _settings.DrawBoxes;
         _numDetectionOverlayHold.Value = Math.Clamp(_settings.DetectionOverlayHoldMs, 0, 60000);
         _chkMotionGate.Checked = _settings.MotionGateEnabled;
@@ -1004,24 +988,13 @@ public sealed partial class CameraSettingsForm : Form
 
     private void SaveAndClose()
     {
-        if (string.IsNullOrWhiteSpace(_txtName.Text))
+        if (_cameraProperties.ValidationError() is string error)
         {
-            MessageBox.Show(this, "Camera name is required.", "Camera settings", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            _txtName.Focus();
+            ((TabControl)_cameraTab.Parent!).SelectedTab = _cameraTab;
+            MessageBox.Show(this, error, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
-
-        if (string.IsNullOrWhiteSpace(_txtSource.Text))
-        {
-            MessageBox.Show(this, "Camera source is required.", "Camera settings", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            _txtSource.Focus();
-            return;
-        }
-
-        _settings.Name = _txtName.Text.Trim();
-        _settings.SourceUrl = _txtSource.Text.Trim();
-        _settings.Enabled = _chkCameraEnabled.Checked;
-        _settings.Transport = _cmbTransport.SelectedItem?.ToString() ?? "TCP";
+        _cameraProperties.ApplyTo(_settings);
         if (!CommitSelectedProperties() || !ValidateRoiNames()) return;
         try
         {
@@ -1039,7 +1012,6 @@ public sealed partial class CameraSettingsForm : Form
             return;
         }
         UpdateProcessingFlags();
-        _settings.ReconnectDelaySec = (int)_numReconnect.Value;
         _settings.DrawBoxes = _chkDrawBoxes.Checked;
         _settings.DetectionOverlayHoldMs = (int)_numDetectionOverlayHold.Value;
         _settings.MotionGateEnabled = _chkMotionGate.Checked;

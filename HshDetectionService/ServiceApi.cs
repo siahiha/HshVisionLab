@@ -16,6 +16,9 @@ public static class ServiceApi
 {
     public static void Map(WebApplication app)
     {
+        app.MapCameraOnvif();
+        app.MapCameraSourceSetup();
+        ParkingApi.Map(app);
         DatabaseMaintenanceApi.Map(app);
         app.MapGet("/", () => Results.Content(ServiceHealthPage.Render(), "text/html; charset=utf-8"));
         app.MapGet("/health/live", () => Results.Ok(new { status = "live", utc = DateTime.UtcNow }));

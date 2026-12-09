@@ -10,6 +10,7 @@ DetectionManagerUi/node_modules/
 .service-smoke/
 .service-smoke2/
 TestResults/
+**/test-results/
 artifacts/
 publish/
 coverage/

@@ -116,7 +116,7 @@ public sealed partial class MainForm
         var layout = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            ColumnCount = 10,
+            ColumnCount = 11,
             RowCount = 1
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -135,6 +135,9 @@ public sealed partial class MainForm
         };
 
         _btnManageCameras = MakeButton(string.Empty, BgButton);
+        var parking = MakeButton(string.Empty, BgButton);
+        StyleMainActionButton(parking, "local_parking", "Parking control", BgButton);
+        parking.Click += (_, _) => OpenParkingControl();
         _btnSaveAll = MakeButton(string.Empty, BgButton);
         _btnManageIdentity = MakeButton(string.Empty, BgButton);
         _btnHistory = MakeButton(string.Empty, BgButton);
@@ -173,7 +176,8 @@ public sealed partial class MainForm
         layout.Controls.Add(_btnHistory, 6, 0);
         layout.Controls.Add(_btnAutomation, 7, 0);
         layout.Controls.Add(_btnBackToThumbnails, 8, 0);
-        layout.Controls.Add(_btnLanguage, 9, 0);
+        layout.Controls.Add(parking, 9, 0);
+        layout.Controls.Add(_btnLanguage, 10, 0);
         _topBar.Controls.Add(layout);
         Controls.Add(_topBar);
     }
@@ -746,7 +750,7 @@ public sealed partial class MainForm
             _cameraActionToolTip.SetToolTip(delete, UiLocalization.T(delete.AccessibleName ?? string.Empty));
             startStop.Click += (_, _) => ToggleCamera(camera);
             edit.Click += (_, _) => EditCamera(camera);
-            delete.Click += (_, _) => RemoveCamera(camera);
+            delete.Click += async (_, _) => await RemoveCameraAsync(camera, this);
             tileActions.Controls.Add(startStop);
             tileActions.Controls.Add(edit);
             tileActions.Controls.Add(delete);

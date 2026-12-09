@@ -18,7 +18,7 @@ public sealed partial class MainForm
             AddCamera,
             ToggleCamera,
             EditCamera,
-            RemoveCamera,
+            camera => _ = RemoveCameraAsync(camera, _cameraManagerForm ?? (Form)this),
             camera => SelectCamera(camera));
         _cameraManagerForm.FormClosed += (_, _) => _cameraManagerForm = null;
         _cameraManagerForm.Show(this);
@@ -54,7 +54,7 @@ public sealed partial class MainForm
                 EditCamera(camera);
                 break;
             case "Delete":
-                RemoveCamera(camera);
+                _ = RemoveCameraAsync(camera, this);
                 break;
         }
     }
@@ -168,7 +168,7 @@ public sealed partial class MainForm
             SourceUrl = string.Empty
         };
 
-        using var dialog = new CameraSettingsForm(settings, true, _processingCatalog.Descriptors);
+        using var dialog = new CameraSettingsForm(settings, true, _processingCatalog.Descriptors, FindRunningSource, TestActiveParkingCamera);
         if (dialog.ShowDialog(this) != DialogResult.OK)
         {
             return;
@@ -184,15 +184,11 @@ public sealed partial class MainForm
 
     private void EditCamera(CameraRuntime camera)
     {
-        bool wasRunning = camera.IsRunning;
-        if (wasRunning)
-        {
-            camera.Stop();
-        }
-
-        using var dialog = new CameraSettingsForm(camera.Settings, false, _processingCatalog.Descriptors);
+        using var dialog = new CameraSettingsForm(camera.Settings, false, _processingCatalog.Descriptors, FindRunningSource, TestActiveParkingCamera);
         if (dialog.ShowDialog(this) == DialogResult.OK)
         {
+            bool wasRunning = camera.IsRunning;
+            if (wasRunning) camera.Stop();
             ApplySettings(dialog.Result, camera.Settings);
             camera.UpdateFromSettings();
 
@@ -206,22 +202,21 @@ public sealed partial class MainForm
             UpdateCameraGrid();
             RebuildMultiCameraGrid();
         }
-        else if (wasRunning)
-        {
-            StartCameraRuntime(camera);
-        }
     }
 
-    private void RemoveCamera(CameraRuntime camera)
-    {
-        DialogResult result = MessageBox.Show(
-            this,
-            $"Delete camera '{camera.Settings.Name}'?\r\nIts local detection history will also be removed.",
-            "Delete camera",
-            MessageBoxButtons.YesNo,
-            MessageBoxIcon.Warning);
+    private Task<byte[]?>? TestActiveParkingCamera(string source, string transport, CancellationToken token) =>
+        _parkingSampler?.TryTestActiveSourceAsync(source, transport, token);
 
-        if (result != DialogResult.Yes)
+    private IFrameSource? FindRunningSource(string source, string transport) =>
+        _cameras.Values.FirstOrDefault(camera => camera.IsRunning && camera.FrameSource.Source == source &&
+            (HshDetectionEngin.Capture.CameraSourceSetup.IsUsbSource(source) ||
+             string.Equals(camera.Settings.Transport, transport, StringComparison.OrdinalIgnoreCase)))?.FrameSource;
+
+    private async Task RemoveCameraAsync(CameraRuntime camera, Form owner)
+    {
+        string target = $"{camera.Settings.Name}{Environment.NewLine}{UiLocalization.T("Its local detection history will also be removed.")}";
+        if (!await DeleteConfirmation.ConfirmAsync(owner, target) || owner.IsDisposed || IsDisposed ||
+            !_cameras.TryGetValue(camera.Settings.Id, out var current) || !ReferenceEquals(current, camera))
         {
             return;
         }
@@ -233,6 +228,7 @@ public sealed partial class MainForm
         camera.AnalysisDetected -= Runtime_AnalysisDetected;
         camera.StatusChanged -= Runtime_StatusChanged;
         _cameras.Remove(camera.Settings.Id);
+        RefreshParkingSharedCameras();
 
         if (_previewBuffers.TryRemove(camera.Settings.Id, out DesktopPreviewBuffer? buffer)) buffer.Dispose();
         ReleaseDisplayedFrame(camera.Settings.Id);
@@ -266,6 +262,7 @@ public sealed partial class MainForm
         clone.Id = id;
 
         target.Name = clone.Name;
+        target.CameraCode = clone.CameraCode;
         target.Enabled = clone.Enabled;
         target.SourceUrl = clone.SourceUrl;
         target.ModelFile = clone.ModelFile;
@@ -374,7 +371,7 @@ public sealed partial class MainForm
                 {
                     int rowIndex = _cameraGrid.Rows.Add(
                         camera.Settings.Name,
-                        camera.Settings.SourceUrl,
+                        CameraPropertiesEditor.SourceLabel(camera.Settings.SourceUrl),
                         camera.IsRunning ? "RUNNING" : "STOPPED",
                         camera.IsRunning ? camera.ProcessingFps.ToString("0.0") : "--",
                         camera.IsRunning ? "Stop" : "Start",
@@ -389,7 +386,7 @@ public sealed partial class MainForm
                 CameraRuntime camera = cameras[index];
                 DataGridViewRow row = _cameraGrid.Rows[index];
                 row.Cells[0].Value = camera.Settings.Name;
-                row.Cells[1].Value = camera.Settings.SourceUrl;
+                row.Cells[1].Value = CameraPropertiesEditor.SourceLabel(camera.Settings.SourceUrl);
                 row.Cells[2].Value = camera.IsRunning ? "RUNNING" : "STOPPED";
                 row.Cells[3].Value = camera.IsRunning ? camera.ProcessingFps.ToString("0.0") : "--";
                 row.Cells[4].Value = camera.IsRunning ? "Stop" : "Start";

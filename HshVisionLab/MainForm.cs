@@ -81,6 +81,7 @@ public sealed partial class MainForm : Form
         try
         {
             LoadCameras();
+            StartParking();
         }
         catch (Exception ex)
         {
@@ -160,6 +161,7 @@ public sealed partial class MainForm : Form
         runtime.AnalysisDetected += Runtime_AnalysisDetected;
         runtime.StatusChanged += Runtime_StatusChanged;
         _cameras.Add(settings.Id, runtime);
+        RefreshParkingSharedCameras();
     }
 
     private static ProcessingRegistry CreateProcessingCatalog(FaceModule faceModule, PalmModule palmModule, LicenseValidationResult license)
@@ -719,6 +721,7 @@ public sealed partial class MainForm : Form
         base.OnFormClosing(e);
         if (e.Cancel) return;
         _closing = true;
+        StopParking();
         _uiTimer?.Stop();
         _uiTimer?.Dispose();
         _uiTimer = null;

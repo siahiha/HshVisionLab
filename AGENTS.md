@@ -5,6 +5,12 @@
 - Treat CPU usage and bounded memory as requirements for camera previews and web streaming.
 - Never print camera credentials, API keys, or private source URLs in diagnostics or test output.
 
+## Build and test storage
+
+- Reuse `.codex-build/verify` with `--artifacts-path` for temporary .NET verification; do not create a new build tree for each check or use a shared `--output` for multiple projects.
+- Keep reusable test/tool sources in `tests` or `HshDetectionEngin.Tools`, and small reports in `artifacts/reports`. After verification, run `HshDetectionEngin.Tools/Clean-Workspace.ps1 -Apply` to remove generated temporary assets.
+- Use the cleanup tool's preview before broader cleanup. Application `bin` directories contain real databases, images, settings and licenses: never recursively delete them or run an indiscriminate `git clean -fdx`.
+
 ## User interface copy
 
 - Do not add explanatory subtitles, banners, cards, tooltips, or placeholder paragraphs that describe a menu's purpose, repeat what its contents do, or explain internal application logic. This applies throughout the application. Add such prose only when the user explicitly requests it.

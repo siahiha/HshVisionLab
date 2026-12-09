@@ -284,7 +284,7 @@ public sealed partial class MainForm
         PushStatus("All camera settings saved.");
     }
 
-    private static string? PromptText(string title, string initial)
+    internal static string? PromptText(string title, string initial, IWin32Window? owner = null)
     {
         using var form = new Form
         {
@@ -307,7 +307,7 @@ public sealed partial class MainForm
         };
         var ok = new Button
         {
-            Text = "OK",
+            Text = UiLocalization.T("OK"),
             Left = 190,
             Top = 55,
             Width = 78,
@@ -315,7 +315,7 @@ public sealed partial class MainForm
         };
         var cancel = new Button
         {
-            Text = "Cancel",
+            Text = UiLocalization.T("Cancel"),
             Left = 276,
             Top = 55,
             Width = 78,
@@ -325,7 +325,7 @@ public sealed partial class MainForm
         form.Controls.AddRange([textBox, ok, cancel]);
         form.AcceptButton = ok;
         form.CancelButton = cancel;
-        return form.ShowDialog() == DialogResult.OK
+        return form.ShowDialog(owner) == DialogResult.OK
             ? textBox.Text.Trim()
             : null;
     }

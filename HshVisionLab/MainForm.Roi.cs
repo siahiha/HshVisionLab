@@ -342,7 +342,7 @@ public sealed partial class MainForm
             imageRect.Y + (int)(Math.Clamp(point.Y, 0, 1) * imageRect.Height));
     }
 
-    private static Rectangle GetDisplayedImageRect(Size image, Size client)
+    internal static Rectangle GetDisplayedImageRect(Size image, Size client)
     {
         if (image.Width <= 0 || image.Height <= 0 || client.Width <= 0 || client.Height <= 0)
         {

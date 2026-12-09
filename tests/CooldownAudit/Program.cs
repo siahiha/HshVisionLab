@@ -7,22 +7,33 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Data.Sqlite;
 
 // Exercise production timing with synthetic data, without cameras or outbound actions.
-var audit = new Audit();
+try
+{
+using var testData = new TestDataDirectory();
+var audit = new Audit(testData.Root);
 await ServiceChecks.Run(audit);
 DesktopChecks.Run(audit);
 Console.WriteLine($"RESULT: {audit.Passed} passed; {audit.Failed} failed.");
-File.WriteAllText(Path.Combine(audit.Root, "results.json"), JsonSerializer.Serialize(audit.Results, new JsonSerializerOptions { WriteIndented = true }));
-Console.WriteLine($"Synthetic test results: {Path.Combine(audit.Root, "results.json")}");
+string reportPath = Path.Combine(AppContext.BaseDirectory, "test-results", "cooldown-audit.json");
+Directory.CreateDirectory(Path.GetDirectoryName(reportPath)!);
+File.WriteAllText(reportPath, JsonSerializer.Serialize(audit.Results, new JsonSerializerOptions { WriteIndented = true }));
+Console.WriteLine("Synthetic test results: test-results/cooldown-audit.json");
 return audit.Failed == 0 ? 0 : 1;
+}
+catch (Exception ex)
+{
+    Console.Error.WriteLine(ex);
+    return 1;
+}
 
 sealed class Audit
 {
-    public string Root { get; } = Path.Combine(AppContext.BaseDirectory, "test-data", Guid.NewGuid().ToString("N"));
+    public string Root { get; }
     public DateTime Epoch { get; } = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     public List<object> Results { get; } = [];
     public int Passed { get; private set; }
     public int Failed { get; private set; }
-    public Audit() => Directory.CreateDirectory(Root);
+    public Audit(string root) { Root = root; Directory.CreateDirectory(Root); }
     public void Check(bool condition, string name, string detail = "")
     {
         if (condition) Passed++; else Failed++;

@@ -1,4 +1,5 @@
 using HshDetectionService;
+using HshDetectionEngin;
 
 ServicePaths paths = new();
 ServiceSettingsStore settingsStore = new(paths);
@@ -38,6 +39,13 @@ builder.Services.AddSingleton(MediaMtxRuntime.Shared);
 builder.Services.AddSingleton<MediaMtxWebRtcProxy>();
 builder.Services.AddSingleton<DetectionRuntimeHost>();
 builder.Services.AddHostedService<ServiceWorker>();
+builder.Services.AddSingleton(_ => new ParkingStore(paths.ParkingSettingsPath,
+    id => settingsStore.Detection.Cameras.Any(c => c.Id == id),
+    model => ParkingApi.InstalledModelNames().Contains(model, StringComparer.Ordinal),
+    (model, size) => VehicleModelCatalog.InputSizes(model).Contains(size)));
+builder.Services.AddSingleton(_ => new ParkingHistoryStore(paths.EventDatabasePath, Path.Combine(paths.MediaDirectory, "parking")));
+builder.Services.AddSingleton<ParkingMonitor>();
+builder.Services.AddHostedService(services => services.GetRequiredService<ParkingMonitor>());
 builder.Services.AddSingleton<DatabaseMaintenanceService>();
 builder.Services.AddHostedService(services => services.GetRequiredService<DatabaseMaintenanceService>());
 

@@ -2,16 +2,42 @@ using System.Text.Json.Nodes;
 using HshDetectionService;
 using Microsoft.Data.Sqlite;
 
+try
+{
 int checks = 0;
 void Check(bool condition, string message)
 {
     if (!condition) throw new Exception(message);
     checks++;
 }
-string root = Path.Combine(AppContext.BaseDirectory, "test-data", Guid.NewGuid().ToString("N"));
+using var testData = new TestDataDirectory();
+string root = testData.Root;
 var paths = new ServicePaths(root);
 paths.EnsureDirectories();
 DateTime now = DateTime.UtcNow;
+if (args.Contains("--camera-sources"))
+{
+    await CameraSourceSetupChecks.Run(Check);
+    await CameraOnvifChecks.Run(Check);
+    Console.WriteLine($"PASS: {checks} camera source checks.");
+    return;
+}
+if (args.FirstOrDefault() == "--parking-models")
+{
+    if (args.Length > 2) throw new ArgumentException("Usage: --parking-models [image-file]");
+    ParkingModelChecks.Run(Check, args.Length == 2 ? args[1] : null);
+    if (args.Length == 2) await ParkingModelChecks.CheckSamplerAsync(Check, args[1]);
+    Console.WriteLine($"PASS: {checks} parking model checks.");
+    return;
+}
+if (args.Contains("--parking"))
+{
+    ParkingOccupancyChecks.Run(Check);
+    ParkingHistoryStoreChecks.Run(Check, Path.Combine(root, "parking-history"));
+    await ParkingStoreChecks.Run(Check, Path.Combine(root, "parking-store"));
+    Console.WriteLine($"PASS: {checks} parking checks.");
+    return;
+}
 if (args.Contains("--supplementary-ocr"))
 {
     PartialPlateDecoderChecks.Run(Check);
@@ -217,3 +243,9 @@ await HistoryFilterChecks.Run(Check, Path.Combine(root, "history-filter-checks")
 await HistoryDeletionLoadChecks.Run(Check, Path.Combine(root, "deletion-load"));
 await HistoryDeletionProgressChecks.Run(Check, Path.Combine(root, "deletion-progress"));
 Console.WriteLine($"PASS: {checks} persistence, repeat-control and client-delivery checks.");
+}
+catch (Exception ex)
+{
+    Console.Error.WriteLine(ex);
+    Environment.ExitCode = 1;
+}

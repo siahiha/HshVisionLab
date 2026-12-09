@@ -9,6 +9,7 @@ public sealed partial class CameraSettingsForm
     private readonly ComboBox _completionDestination = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly List<Control> _completionRoutingControls = [];
     private readonly ListBox _recognitionList = new() { Dock = DockStyle.Fill, IntegralHeight = false };
+    private readonly FlowLayoutPanel _recognitionActions = new() { AutoSize = true, WrapContents = false };
     private sealed record ExecutionChoice(string Value, string Label) { public override string ToString() => UiLocalization.T(Label); }
     private sealed record DefinitionChoice(RecognitionDefinition Definition)
     {
@@ -56,21 +57,21 @@ public sealed partial class CameraSettingsForm
         _completionDestination.Enabled = !inline;
         foreach (Control control in new Control[] { _chkCharacterRecognition, _chkSupplementaryOcr, _cmbCharacterModel, _numCharacterConfidence, _numCharacterMaxFps,
             _chkFaceRecognition, _cmbFaceRecognitionModel, _numFaceRecognitionThreshold, _numFaceUnknownMatch }) control.Enabled = inline;
-        _processingToolTip.SetToolTip(_completionDestination, UiLocalization.T("Add recognition destinations in the General tab."));
     }
 
     private void BuildCompletionGeneral(TableLayoutPanel general)
     {
         AddSection(general, "Camera recognitions");
-        var panel = new TableLayoutPanel { Width = 650, Height = 200, ColumnCount = 1, RowCount = 2 };
-        panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-        panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
         foreach (string caption in new[] { "Add recognition", "Edit", "Delete" })
         {
             var button = MakeButton(caption, caption == "Delete" ? Color.Firebrick : Color.SteelBlue);
-            actions.Controls.Add(button);
-            button.Click += (_, _) =>
+            _recognitionActions.Controls.Add(button);
+            if (caption != "Add recognition")
+            {
+                button.Visible = _recognitionList.SelectedItem != null;
+                _recognitionList.SelectedIndexChanged += (_, _) => button.Visible = _recognitionList.SelectedItem != null;
+            }
+            button.Click += async (_, _) =>
             {
                 if (!CommitSelectedProperties()) return;
                 var selected = (_recognitionList.SelectedItem as DefinitionChoice)?.Definition;
@@ -78,6 +79,7 @@ public sealed partial class CameraSettingsForm
                 {
                     if (selected is null) return;
                     if (RecognitionDependencies(selected.Id).Length > 0) { ShowRecognitionDependencies(selected.Id); return; }
+                    if (!await DeleteConfirmation.ConfirmAsync(this, selected.Name) || IsDisposed) return;
                     _settings.RecognitionDefinitions.Remove(selected);
                 }
                 else
@@ -92,9 +94,9 @@ public sealed partial class CameraSettingsForm
         }
         _recognitionList.BackColor = Color.FromArgb(38, 42, 50);
         _recognitionList.ForeColor = Color.Gainsboro;
-        panel.Controls.Add(actions, 0, 0);
-        panel.Controls.Add(_recognitionList, 0, 1);
-        AddRow(general, "Recognition destinations", panel);
+        _recognitionList.Height = 125;
+        _recognitionList.Dock = DockStyle.None;
+        AddRow(general, "Recognition destinations", _recognitionList);
         AddSection(general, "Sample buffers by type");
         foreach (var settings in _settings.TrackingCompletion.SampleTypes)
         {

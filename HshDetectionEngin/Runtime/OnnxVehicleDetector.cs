@@ -7,55 +7,69 @@ using Microsoft.ML.OnnxRuntime.Tensors;
 
 namespace HshDetectionEngin;
 
-/// <summary>Official YOLOX-Nano asset, raw BGR 0..255 with top-left letterbox.</summary>
+/// <summary>COCO YOLOX exports with raw box offsets, BGR 0..255 and top-left letterbox padding.</summary>
 internal sealed class OnnxVehicleDetector : IDisposable
 {
     internal sealed record Vehicle(Rectangle Bounds, float Score, int ClassId);
+    private static readonly int[] Strides = [8, 16, 32];
+    private const int Classes = 80;
+    private const int RowLength = 5 + Classes;
     private readonly InferenceSession _session;
     private readonly string _input, _output;
-    private const int InputSize = 416;
-    public OnnxVehicleDetector(string modelFile)
+    private readonly int _inputSize;
+    public OnnxVehicleDetector(string modelFile, int inputSize = 0)
     {
-        _session = OnnxVehicleColorModel.Open(VehicleModelCatalog.Resolve(modelFile, "VehicleDetection").Path);
+        var model = VehicleModelCatalog.Resolve(modelFile, "VehicleDetection", inputSize);
+        _inputSize = model.InputWidth;
+        int rows = Strides.Sum(stride => (_inputSize / stride) * (_inputSize / stride));
+        _session = OnnxVehicleColorModel.Open(model.Path);
         try
         {
             var input = _session.InputMetadata.Single(); var output = _session.OutputMetadata.Single();
             _input = input.Key; _output = output.Key;
-            if (input.Value.ElementType != typeof(float) || !input.Value.Dimensions.SequenceEqual(new[] { 1, 3, InputSize, InputSize }) ||
-                output.Value.ElementType != typeof(float) || !output.Value.Dimensions.SequenceEqual(new[] { 1, 3549, 85 }))
-                throw new InvalidDataException("Unexpected YOLOX-Nano vehicle detector contract.");
+            if (input.Value.ElementType != typeof(float) || !input.Value.Dimensions.SequenceEqual(new[] { 1, 3, _inputSize, _inputSize }) ||
+                output.Value.ElementType != typeof(float) || !output.Value.Dimensions.SequenceEqual(new[] { 1, rows, RowLength }))
+                throw new InvalidDataException($"Unexpected vehicle detector contract for {model.Name}.");
         }
         catch { _session.Dispose(); throw; }
     }
 
-    public IReadOnlyList<Vehicle> Detect(Mat frame, VehicleColorSettings settings)
+    public IReadOnlyList<Vehicle> Detect(Mat frame, VehicleColorSettings settings, string targetType = ParkingTarget.Vehicle)
     {
         if (frame.Depth != DepthType.Cv8U || frame.NumberOfChannels != 3) return [];
-        float ratio = Math.Min((float)InputSize / frame.Width, (float)InputSize / frame.Height);
-        int width = Math.Clamp((int)(frame.Width * ratio), 1, InputSize), height = Math.Clamp((int)(frame.Height * ratio), 1, InputSize);
+        float ratio = Math.Min((float)_inputSize / frame.Width, (float)_inputSize / frame.Height);
+        int width = Math.Clamp((int)(frame.Width * ratio), 1, _inputSize), height = Math.Clamp((int)(frame.Height * ratio), 1, _inputSize);
         using var resized = new Mat(); CvInvoke.Resize(frame, resized, new Size(width, height), 0, 0, Inter.Linear);
         int step = (int)resized.Step;
         var bytes = new byte[step * height]; Marshal.Copy(resized.DataPointer, bytes, 0, bytes.Length);
-        var tensor = new DenseTensor<float>(new[] { 1, 3, InputSize, InputSize });
+        var tensor = new DenseTensor<float>(new[] { 1, 3, _inputSize, _inputSize });
+        Span<float> pixels = tensor.Buffer.Span;
+        pixels.Fill(114);
         for (int c = 0; c < 3; c++)
-        for (int y = 0; y < InputSize; y++)
-        for (int x = 0; x < InputSize; x++)
-            tensor[0, c, y, x] = y < height && x < width ? bytes[y * step + x * 3 + c] : 114;
+        for (int y = 0; y < height; y++)
+        {
+            Span<float> row = pixels.Slice((c * _inputSize + y) * _inputSize, width);
+            for (int x = 0; x < width; x++) row[x] = bytes[y * step + x * 3 + c];
+        }
         using var outputs = _session.Run([NamedOnnxValue.CreateFromTensor(_input, tensor)], [_output]);
         var data = outputs.First().AsTensor<float>();
         var candidates = new List<Vehicle>();
         int index = 0;
-        foreach (int stride in new[] { 8, 16, 32 })
-        for (int y = 0; y < InputSize / stride; y++)
-        for (int x = 0; x < InputSize / stride; x++, index++)
+        foreach (int stride in Strides)
+        for (int y = 0; y < _inputSize / stride; y++)
+        for (int x = 0; x < _inputSize / stride; x++, index++)
         {
+            int offset = index * RowLength;
+            float objectness = data.GetValue(offset + 4);
+            if (objectness < settings.VehicleDetectionConfidence) continue;
             int best = 0;
-            for (int c = 1; c < 80; c++) if (data[0, index, 5 + c] > data[0, index, 5 + best]) best = c;
-            if (best is not (2 or 5 or 7)) continue; // COCO car, bus, truck
-            float score = data[0, index, 4] * data[0, index, 5 + best];
+            for (int c = 1; c < Classes; c++)
+                if (data.GetValue(offset + 5 + c) > data.GetValue(offset + 5 + best)) best = c;
+            if (targetType == ParkingTarget.Person ? best != 0 : best is not (2 or 5 or 7)) continue;
+            float score = objectness * data.GetValue(offset + 5 + best);
             if (!float.IsFinite(score) || score < settings.VehicleDetectionConfidence) continue;
-            float cx = (data[0, index, 0] + x) * stride / ratio, cy = (data[0, index, 1] + y) * stride / ratio;
-            float w = MathF.Exp(data[0, index, 2]) * stride / ratio, h = MathF.Exp(data[0, index, 3]) * stride / ratio;
+            float cx = (data.GetValue(offset) + x) * stride / ratio, cy = (data.GetValue(offset + 1) + y) * stride / ratio;
+            float w = MathF.Exp(data.GetValue(offset + 2)) * stride / ratio, h = MathF.Exp(data.GetValue(offset + 3)) * stride / ratio;
             if (!float.IsFinite(cx + cy + w + h) || w <= 0 || h <= 0) continue;
             int left = (int)Math.Clamp(MathF.Floor(cx - w / 2), 0, frame.Width), top = (int)Math.Clamp(MathF.Floor(cy - h / 2), 0, frame.Height);
             int right = (int)Math.Clamp(MathF.Ceiling(cx + w / 2), 0, frame.Width), bottom = (int)Math.Clamp(MathF.Ceiling(cy + h / 2), 0, frame.Height);

@@ -542,12 +542,6 @@ button { -webkit-tap-highlight-color: transparent; }
 .rejected-archive-head .event-delete-tools { flex-wrap: wrap; }
 .rejected-archive-head label { display: inline-flex; align-items: center; gap: 5px; }
 .rejected-history .panel > p { padding: 10px 16px; }
-.rejected-table { width: 100%; border-collapse: collapse; text-align: start; font-size: 12px; }
-.rejected-table th, .rejected-table td { text-align: start; padding: 10px 14px; border-bottom: 1px solid var(--theme-border); white-space: nowrap; }
-.rejected-table th { color: var(--theme-text-muted); font-weight: 500; }
-.rejected-table tr.selected { background: var(--theme-bg-blue); }
-.rejected-table td a { display: flex; align-items: baseline; gap: 8px; text-decoration: underline; }
-.rejected-table td small { color: var(--theme-text-muted); }
 .rejected-ocr { white-space: pre-wrap; overflow-wrap: anywhere; }
 .rejected-thumbnail { display: grid; width: 100%; height: 100%; place-items: center; }
 .detection-panel-modes button { min-width: 0; padding: 7px 5px; color: var(--theme-text, #a5b3c2); border: 1px solid var(--theme-border, #ffffff18); border-radius: 4px; background: var(--theme-bg-inset, #15191e); font-size: 10px; cursor: pointer; }
@@ -1311,3 +1305,15 @@ html[data-language="en"] .history-page .events-panel .history-event-row.selected
   .task-card.detailed .task-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .page-head:empty { display: none; }
+.camera-source-fields {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  align-items: end;
+  gap: 12px;
+}
+.camera-source-fields .field { min-width: 0; }
+.camera-source-fields .field.wide, .camera-source-status, .camera-test-frame { grid-column: 1 / -1; }
+.camera-source-command { display: flex; align-items: center; min-height: 34px; }
+.camera-source-status { color: var(--theme-text-muted); font-size: 12px; }
+.camera-test-frame { display: block; max-width: 100%; max-height: 260px; object-fit: contain; }

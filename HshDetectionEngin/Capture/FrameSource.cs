@@ -93,7 +93,7 @@ public sealed class FrameSource : IFrameSource
             if (_disposed) return;
             _source = source.Trim();
             _transport = string.Equals(transport, "UDP", StringComparison.OrdinalIgnoreCase) ? "UDP" : "TCP";
-            _reconnectDelayMs = Math.Clamp(reconnectDelayMs, 250, 60000);
+            _reconnectDelayMs = Math.Clamp(reconnectDelayMs, 250, 120000);
         }
     }
 
@@ -351,9 +351,9 @@ public sealed class FrameSource : IFrameSource
         activeTransport = _transport;
         string source = _source;
 
-        if (int.TryParse(source, out int cameraIndex))
+        if (TryCreateUsbCapture(source, out VideoCapture? localCapture))
         {
-            var localCapture = new VideoCapture(cameraIndex, VideoCapture.API.DShow);
+            if (localCapture is null) return false;
             if (!localCapture.IsOpened)
             {
                 localCapture.Dispose();
@@ -430,7 +430,49 @@ public sealed class FrameSource : IFrameSource
         }
     }
 
-    private VideoCapture CreateFfmpegCapture(string source, string? rtspTransport)
+    private static bool TryCreateUsbCapture(string source, out VideoCapture? capture)
+    {
+        capture = null;
+        if (!int.TryParse(source, out int index))
+        {
+            if (!source.StartsWith("usb:", StringComparison.OrdinalIgnoreCase)) return false;
+            index = CameraSourceSetup.ResolveUsbIndex(source);
+            if (index < 0) return true;
+        }
+        capture = new VideoCapture(index, VideoCapture.API.DShow);
+        return true;
+    }
+
+    /// <summary>Reads one sample without starting a continuous decoder or a reconnect loop.</summary>
+    internal static Mat? ReadSingleFrame(string source, string transport, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        string? rtspTransport = IsRtspSource(source)
+            ? (string.Equals(transport, "UDP", StringComparison.OrdinalIgnoreCase) ? "UDP" : "TCP")
+            : null;
+        using VideoCapture? capture = TryCreateUsbCapture(source, out VideoCapture? local)
+            ? local : CreateFfmpegCapture(source, rtspTransport);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (capture is null || !capture.IsOpened || !capture.Grab()) return null;
+        Mat frame = new();
+        try
+        {
+            if (capture.Retrieve(frame) && !frame.IsEmpty)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return frame;
+            }
+        }
+        catch
+        {
+            frame.Dispose();
+            throw;
+        }
+        frame.Dispose();
+        return null;
+    }
+
+    private static VideoCapture CreateFfmpegCapture(string source, string? rtspTransport)
     {
         Tuple<CapProp, int>[] properties = GetFfmpegOpenProperties(rtspTransport is not null);
 
@@ -723,10 +765,7 @@ public sealed class FrameSource : IFrameSource
     {
         if (int.TryParse(_source, out int cameraIndex)) return $"camera {cameraIndex}";
         if (!Uri.TryCreate(_source, UriKind.Absolute, out Uri? uri)) return "camera source";
-
-        string port = uri.IsDefaultPort ? string.Empty : $":{uri.Port}";
-        string path = string.IsNullOrWhiteSpace(uri.AbsolutePath) ? string.Empty : uri.AbsolutePath;
-        return $"{uri.Scheme}://{uri.Host}{port}{path}";
+        return $"{uri.Scheme.ToUpperInvariant()} camera";
     }
 
     public void Dispose()

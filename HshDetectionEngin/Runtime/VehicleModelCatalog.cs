@@ -35,6 +35,9 @@ public sealed record VehicleModelInfo(string Name, string Path, string Capabilit
 
 public static class VehicleModelCatalog
 {
+    private static readonly (string Name, int Size)[] VehicleDetectors =
+        [("yolox_nano", 416), ("yolox_s", 640), ("yolox_m", 640)];
+
     public static IReadOnlyList<VehicleModelInfo> Enumerate()
     {
         var result = new List<VehicleModelInfo>();
@@ -49,17 +52,44 @@ public static class VehicleModelCatalog
             }
             catch (Exception ex) when (ex is IOException or JsonException or InvalidDataException or ArgumentException) { }
         }
-        foreach (string directory in Directories("VehicleDetection"))
+        var detectorDirectories = Directories("VehicleDetection").ToArray();
+        foreach (var (name, size) in VehicleDetectors)
+        foreach (string directory in detectorDirectories)
         {
-            string path = System.IO.Path.Combine(directory, "yolox_nano.hshmodel");
-            if (File.Exists(path)) result.Add(new("yolox_nano.onnx", path, "VehicleDetection", 416, 416, null));
+            string path = Path.Combine(directory, name + ".hshmodel");
+            if (!File.Exists(path)) continue;
+            result.Add(new(name + ".onnx", path, "VehicleDetection", size, size, null));
+            break;
         }
         return result.GroupBy(m => $"{m.Capability}:{m.Name}", StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToArray();
     }
 
-    internal static VehicleModelInfo Resolve(string file, string capability) => Enumerate().FirstOrDefault(m =>
+    public static int DefaultInputSize(string file) => VehicleDetectors.FirstOrDefault(detector =>
+        string.Equals(detector.Name, Path.GetFileNameWithoutExtension(file), StringComparison.OrdinalIgnoreCase)).Size;
+
+    public static int[] InputSizes(string file)
+    {
+        var model = Enumerate().FirstOrDefault(m => m.Capability == "VehicleDetection" &&
+            string.Equals(m.Name, Path.ChangeExtension(Path.GetFileName(file), ".onnx"), StringComparison.OrdinalIgnoreCase));
+        if (model is null) return [];
+        return new[] { model.InputWidth, 640, 960 }.Distinct().Where(size => size == model.InputWidth ||
+            File.Exists(InputSizePath(model, size))).ToArray();
+    }
+
+    private static string InputSizePath(VehicleModelInfo model, int size) =>
+        Path.Combine(Path.GetDirectoryName(model.Path)!, $"{Path.GetFileNameWithoutExtension(model.Name)}_{size}.hshmodel");
+
+    internal static VehicleModelInfo Resolve(string file, string capability, int inputSize = 0)
+    {
+        var model = Enumerate().FirstOrDefault(m =>
         m.Capability == capability && (string.Equals(m.Name, Path.ChangeExtension(Path.GetFileName(file), ".onnx"), StringComparison.OrdinalIgnoreCase)))
         ?? throw new FileNotFoundException($"Selected {capability} model or its contract was not found.");
+        if (inputSize == 0 || capability != "VehicleDetection" || inputSize == model.InputWidth) return model;
+        if (inputSize is not (640 or 960)) throw new ArgumentOutOfRangeException(nameof(inputSize));
+        string path = InputSizePath(model, inputSize);
+        if (!File.Exists(path)) throw new FileNotFoundException("Selected vehicle detector input size is not installed.");
+        return model with { Path = path, InputWidth = inputSize, InputHeight = inputSize };
+    }
 
     internal static VehicleColorModelDescriptor ReadColorContract(string package)
     {

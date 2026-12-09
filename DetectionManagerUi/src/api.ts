@@ -14,13 +14,31 @@ export function eventHistoryQuery(filters: EventHistoryFilters) {
   }
   return params.toString()
 }
-export class ApiError extends Error { constructor(public readonly status: number, message: string) { super(message); this.name = 'ApiError' } }
+export class ApiError extends Error { constructor(public readonly status: number, message: string, public readonly code?: string) { super(message); this.name = 'ApiError' } }
 const apiKey = import.meta.env.VITE_HSH_API_KEY as string | undefined
 export function serviceApiKeyHeaders(): Record<string, string> | undefined {
   return apiKey ? { 'X-Hsh-Api-Key': apiKey } : undefined;
 }
 export const serviceUrl = (path: string) => `${(import.meta.env.VITE_HSH_API_BASE_URL as string | undefined)?.replace(/\/+$/, '') ?? ''}${path}`
-async function request<T>(path: string, init?: RequestInit): Promise<T> { const headers = new Headers(init?.headers); if (init?.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json'); if (apiKey) headers.set('X-Hsh-Api-Key', apiKey); const response = await fetch(serviceUrl(path), { ...init, headers }); if (!response.ok) { let message = `${response.status} ${response.statusText}`; try { const payload = await response.json() as { message?: string; error?: string }; message = payload.message ?? payload.error ?? message } catch { /* status is enough */ } throw new ApiError(response.status, message) } if (response.status === 204) return undefined as T; const body = await response.text(); return body.trim() ? JSON.parse(body) as T : undefined as T }
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (init?.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  if (apiKey) headers.set('X-Hsh-Api-Key', apiKey);
+  const response = await fetch(serviceUrl(path), { ...init, headers });
+  if (!response.ok) {
+    let message = `${response.status} ${response.statusText}`;
+    let code: string | undefined;
+    try {
+      const payload = await response.json() as { message?: string; error?: string; code?: string };
+      message = payload.message ?? payload.error ?? message;
+      code = payload.code;
+    } catch { /* status is enough */ }
+    throw new ApiError(response.status, message, code);
+  }
+  if (response.status === 204) return undefined as T;
+  const body = await response.text();
+  return body.trim() ? JSON.parse(body) as T : undefined as T;
+}
 async function loadImage(url: string, options?: { signal: AbortSignal; redirect: RequestRedirect }) {
   const response = await fetch(url, { headers: serviceApiKeyHeaders(), ...options });
   if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);

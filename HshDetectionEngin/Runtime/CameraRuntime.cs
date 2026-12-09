@@ -29,6 +29,8 @@ public class CameraRuntime : IDisposable
     private sealed record FrameStamp(long Sequence, DateTime ReceivedAtUtc, long CompletionGeneration);
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Mat, FrameStamp> _frameStamps = new();
     private long _receivedFrameSequence;
+    private static long _nextCaptureSession;
+    private long _captureSession = Interlocked.Increment(ref _nextCaptureSession);
     public IReadOnlyList<SampleBufferStatus> CompletionBufferStatus => _completionWorker?.Status ?? [];
     public IReadOnlyList<SampleBufferEntry> CompletionBufferEntries => _completionWorker?.Entries ?? [];
     private readonly Dictionary<string, MotionDetector> _motionDetectors = new();
@@ -275,11 +277,18 @@ public class CameraRuntime : IDisposable
 
     private void FrameSource_StateChanged(string state)
     {
+        Interlocked.Exchange(ref _captureSession, Interlocked.Increment(ref _nextCaptureSession));
         _pipelineCoordinator.ResetMotion();
         _completionWorker?.Invalidate();
         StatusChanged?.Invoke(this, state, false);
     }
     private void FrameSource_ErrorOccurred(Exception error) => StatusChanged?.Invoke(this, error.Message, true);
+
+    // Called on the source callback while the Mat is borrowed, after the runtime has stamped it.
+    internal (long Session, long Sequence, DateTime CapturedUtc)? GetCaptureStamp(Mat frame) =>
+        _frameStamps.TryGetValue(frame, out FrameStamp? stamp)
+            ? (Interlocked.Read(ref _captureSession), stamp.Sequence, stamp.ReceivedAtUtc)
+            : null;
 
     private void FrameSource_FrameAvailable(Mat frame)
     {
@@ -528,7 +537,7 @@ public class CameraRuntime : IDisposable
         _previewThread.Start();
         FrameSource.Start();
         _thread.Start();
-        StatusChanged?.Invoke(this, $"Connecting to {Settings.SourceUrl} ...", false);
+        StatusChanged?.Invoke(this, "Connecting to camera ...", false);
     }
 
     public void Stop()

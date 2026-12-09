@@ -15,19 +15,19 @@
   </ItemGroup>
   <ItemGroup>
     <None Update="Models\EOS_IDR.hshmodel" TargetPath="Models\Plate\EOS_IDR.hshmodel" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="Models\plate_yolo.hshmodel" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="Models\plate_yolo_fallback.hshmodel" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="Models\ocr_crnn.hshmodel" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="Models\ocr_crnn.labels.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="Models\ocr_crnn.ocr.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="Models\ocr_cnn.hshmodel" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="Models\ocr_cnn.labels.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="Models\ocr_cnn.ocr.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="Models\chars_best_v26.hshmodel" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="Models\chars_best_v26_int8.hshmodel" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="Models\chars_best_v26.labels.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="Models\chars_best_v26.ocr.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="Models\chars_best_v26_int8.ocr.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="Models\plate_yolo.hshmodel" TargetPath="Models\Plate\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="Models\plate_yolo_fallback.hshmodel" TargetPath="Models\Plate\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="Models\ocr_crnn.hshmodel" TargetPath="Models\Plate\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="Models\ocr_crnn.labels.json" TargetPath="Models\Plate\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="Models\ocr_crnn.ocr.json" TargetPath="Models\Plate\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="Models\ocr_cnn.hshmodel" TargetPath="Models\Plate\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="Models\ocr_cnn.labels.json" TargetPath="Models\Plate\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="Models\ocr_cnn.ocr.json" TargetPath="Models\Plate\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="Models\chars_best_v26.hshmodel" TargetPath="Models\Plate\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="Models\chars_best_v26_int8.hshmodel" TargetPath="Models\Plate\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="Models\chars_best_v26.labels.json" TargetPath="Models\Plate\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="Models\chars_best_v26.ocr.json" TargetPath="Models\Plate\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="Models\chars_best_v26_int8.ocr.json" TargetPath="Models\Plate\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="Models\SH_plate_106_108.hshmodel;Models\SH_ocr_fa_107_105.hshmodel;Models\SH_ocr_en_113_114.hshmodel;Models\SH_ocr_fa_107_105.*.json;Models\SH_ocr_en_113_114.*.json"
           TargetPath="Models\Plate\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

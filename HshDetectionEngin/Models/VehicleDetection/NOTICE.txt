@@ -1,11 +1,48 @@
-YOLOX-Nano ONNX, Megvii, Inc. and its affiliates, Apache License 2.0.
-Source: https://github.com/Megvii-BaseDetection/YOLOX
-Asset: https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx
-Raw ONNX SHA256: c789161ed43c8269fcd4e67c67eeeb4e80c622da2eb296a20bc6007bd18a0b7d
-Packaged without weight modifications using the application's HSHM0001 format.
-Contract for the asset hash above: float NCHW BGR 1x3x416x416;
-top-left letterbox 114; values 0..255 without normalization.
-Verified against existing road frames; the current official ONNX example's
-preprocessing applies. Legacy ImageNet-normalized RGB is incompatible.
-Output: raw YOLOX grid predictions 1x3549x85, strides 8/16/32.
-Vehicle classes: COCO car (2), bus (5), truck (7).
+YOLOX-Nano, YOLOX-S and YOLOX-M ONNX
+Copyright Megvii, Inc. and its affiliates. Apache License 2.0 (LICENSE.txt).
+Upstream repository: https://github.com/Megvii-BaseDetection/YOLOX
+Release: https://github.com/Megvii-BaseDetection/YOLOX/releases/tag/0.1.1rc0
+Upstream ONNX models and benchmarks: https://github.com/Megvii-BaseDetection/YOLOX/tree/main/demo/ONNXRuntime
+
+The application wraps each native official ONNX file unchanged in HSHM0001
+format. SHA-256 values below are computed on the original ONNX bytes.
+The additional input-size variants retain identical operators and weights;
+only input/output and intermediate shape metadata are adapted by
+HshDetectionEngin.Tools/ModelTools/prepare_yolox_input_sizes.py.
+
+YOLOX-Nano (yolox_nano.hshmodel)
+  Asset: https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx
+  SHA-256: c789161ed43c8269fcd4e67c67eeeb4e80c622da2eb296a20bc6007bd18a0b7d
+  Input: 1x3x416x416    Output: 1x3549x85
+
+YOLOX-S (yolox_s.hshmodel)
+  Asset: https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx
+  SHA-256: c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063
+  Input: 1x3x640x640    Output: 1x8400x85
+
+YOLOX-M (yolox_m.hshmodel)
+  Asset: https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_m.onnx
+  SHA-256: 21ff6cfdeb53b013bac2249599e55f00bff3cfdfdab37ed7a4620818c1d15b3f
+  Input: 1x3x640x640    Output: 1x8400x85
+
+Additional fixed-input variants (same source-model licenses):
+
+yolox_nano_640.hshmodel
+  Raw ONNX SHA-256: 7886354c65f2b3d7361e69280a960fa466b23e0552e586f5d8c146ed51bd5122
+  Input: 1x3x640x640    Output: 1x8400x85
+yolox_nano_960.hshmodel
+  Raw ONNX SHA-256: 4b836844220fae8ba7f6b4afdaeb94a9840ee06895f81e94ddb9a0cf754eeced
+  Input: 1x3x960x960    Output: 1x18900x85
+yolox_s_960.hshmodel
+  Raw ONNX SHA-256: 84a0f26909db403469c13c1cbc2183201fca3e0f58b47e281ad0264944feb4d8
+  Input: 1x3x960x960    Output: 1x18900x85
+yolox_m_960.hshmodel
+  Raw ONNX SHA-256: d906a791d2e66bbf120889cfe61fc771d7809ecec0e14692143a08a489642479
+  Input: 1x3x960x960    Output: 1x18900x85
+
+All three graphs use ONNX opset 11. The input "images" is float32 NCHW,
+BGR, range 0..255. Resize preserving aspect ratio, align the image at the
+top left and pad with 114. The float32 "output" contains raw YOLOX grid
+predictions at strides 8, 16 and 32. Each prediction has four coordinates,
+an objectness score and 80 COCO class scores. The parking detector uses
+COCO car (2), bus (5) and truck (7).
