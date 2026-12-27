@@ -1,19 +1,11 @@
 using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 using Emgu.CV;
 using Emgu.CV.CvEnum;
 using Microsoft.ML.OnnxRuntime;
 
 namespace HshDetectionEngin.Plate;
-
-internal interface IPlateTextRecognizer : IDisposable
-{
-    double LastInferenceMs { get; }
-    bool UsesLatinAlphabet => false;
-    PlateOcrResult Read(Mat crop);
-}
 
 /// <summary>
 /// Whole-plate CRNN recognizer. It deliberately accepts one plate crop at a
@@ -61,7 +53,7 @@ internal sealed class CrnnPlateRecognizer : IPlateTextRecognizer
         _session = new InferenceSession(modelPath, sessionOptions);
         string inputName = _session.InputNames.First();
         _outputNames = _session.OutputNames.ToArray();
-        _labels = LoadLabels(metadataPath ?? modelPath);
+        _labels = PlateOcrLabels.LoadOrDefault(metadataPath ?? modelPath, FallbackLabels);
         _blank = _labels.Length;
         _inputTensor = OrtValue.CreateTensorValueFromMemory(_inputBuffer, [1, 1, ImageHeight, ImageWidth]);
         _inputs = new Dictionary<string, OrtValue>(1) { [inputName] = _inputTensor };
@@ -75,7 +67,11 @@ internal sealed class CrnnPlateRecognizer : IPlateTextRecognizer
         var sw = Stopwatch.StartNew();
         using var outputs = _session.Run(_runOptions, _inputs, _outputNames);
         OrtValue output = null!;
-        foreach (var value in outputs) { output = value; break; }
+        foreach (var value in outputs)
+        {
+            output = value;
+            break;
+        }
         ReadOnlySpan<float> logits = output.GetTensorDataAsSpan<float>();
         PlateOcrResult result = Decode(logits);
         sw.Stop();
@@ -112,7 +108,11 @@ internal sealed class CrnnPlateRecognizer : IPlateTextRecognizer
             for (int c = 0; c < classes; c++)
             {
                 float value = logits[offset + c];
-                if (value > max) { max = value; index = c; }
+                if (value > max)
+                {
+                    max = value;
+                    index = c;
+                }
             }
 
             float sum = 0;
@@ -129,18 +129,6 @@ internal sealed class CrnnPlateRecognizer : IPlateTextRecognizer
             string.Concat(characters.Select(character => character.Symbol)),
             characters.Count == 0 ? 0 : characters.Average(character => character.Confidence),
             characters);
-    }
-
-    private static string[] LoadLabels(string modelPath)
-    {
-        string sidecar = Path.ChangeExtension(modelPath, ".labels.json");
-        if (!File.Exists(sidecar)) return FallbackLabels;
-        try
-        {
-            string[]? labels = JsonSerializer.Deserialize<string[]>(File.ReadAllText(sidecar));
-            return labels is { Length: > 0 } ? labels : FallbackLabels;
-        }
-        catch { return FallbackLabels; }
     }
 
     public void Dispose()

@@ -7,9 +7,7 @@ using HshDetectionEngin.Detection;
 using HshDetectionEngin.Licensing;
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
-using System.Text;
 using System.Text.Json;
-using System.Drawing.Imaging;
 
 namespace HshDetectionEngin;
 
@@ -26,7 +24,9 @@ public class CameraRuntime : IDisposable
     private readonly CameraPipelineCoordinator _pipelineCoordinator;
     private TrackingCompletionWorker? _completionWorker;
     private readonly bool _enableTrackingCompletion;
+
     private sealed record FrameStamp(long Sequence, DateTime ReceivedAtUtc, long CompletionGeneration);
+
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Mat, FrameStamp> _frameStamps = new();
     private long _receivedFrameSequence;
     private static long _nextCaptureSession;
@@ -45,7 +45,9 @@ public class CameraRuntime : IDisposable
     private Mat? _secondSparePreviewFrame;
     private long _latestPreviewReceivedTimestamp;
     private long _latestPreviewSequence;
+
     private sealed record PreviewConfiguration(Size MaxSize, bool Enabled, int MaxFps);
+
     private PreviewConfiguration _previewConfiguration = new(new Size(1280, 720), true, PreviewFps);
     private PreviewFrameTiming _previewTiming = new(0, 0, 0);
     private readonly object _rawFrameGate = new();
@@ -89,7 +91,9 @@ public class CameraRuntime : IDisposable
     public event Action<CameraRuntime>? StatsChanged;
 
     public bool IsRunning => _running;
+
     public override string ToString() => Settings.Name;
+
     public double ProcessingFps => _fps;
     public double LastInferenceMs => Volatile.Read(ref _lastInferenceMs);
     public Size LastFrameSize => _lastFrameSize;
@@ -103,7 +107,14 @@ public class CameraRuntime : IDisposable
         .Count(item => item.Enabled);
     public int ActivePipelineCount => _pipelineCoordinator.ActivePipelineCount;
     public IReadOnlyList<HistoryItem> History { get { lock (_historyGate) return _history.ToArray(); } }
-    public IReadOnlyList<AnalysisHistoryItem> AnalysisHistory { get { lock (_analysisHistoryGate) return _analysisHistory.ToArray(); } }
+    public IReadOnlyList<AnalysisHistoryItem> AnalysisHistory
+    {
+        get
+        {
+            lock (_analysisHistoryGate)
+                return _analysisHistory.ToArray();
+        }
+    }
     public IReadOnlyList<HistoryItem> ArchivedHistory => CameraHistoryArchive.LoadPlate(Settings.Id);
     public IReadOnlyList<AnalysisHistoryItem> ArchivedAnalysisHistory => CameraHistoryArchive.LoadAnalysis(Settings.Id);
 
@@ -182,7 +193,8 @@ public class CameraRuntime : IDisposable
             if (Volatile.Read(ref _disposed) != 0) return;
             PreviewConfiguration previous = _previewConfiguration;
             int fps = Math.Clamp(maxFps, 1, PreviewFps);
-            if (previous.MaxSize == size && previous.Enabled == enabled && previous.MaxFps == fps) return;
+            if (previous.MaxSize == size && previous.Enabled == enabled && previous.MaxFps == fps)
+                return;
             Volatile.Write(ref _previewConfiguration, new PreviewConfiguration(size, enabled, fps));
             // Resuming should accept the next fresh frame immediately.
             if (enabled && (!previous.Enabled || previous.MaxFps != fps)) _nextPreviewTicks = 0;
@@ -205,21 +217,29 @@ public class CameraRuntime : IDisposable
         Rectangle Bounds,
         bool Enabled,
         string ProcessingMode);
+
     private sealed record PlateOverlayInfo(string Key, AnalysisDetection Detection, string Text, float Confidence, DateTime UpdatedUtc, Bitmap? Crop, bool Accepted);
+
     private sealed record AnalysisOverlayInfo(string Key, AnalysisDetection Detection, DateTime UpdatedUtc);
+
     public sealed record HistoryItem(Bitmap Crop, string Text, float Confidence, DateTime Timestamp, string OwnerKey)
     {
         /// <summary>Borrowed only during the event callback. Never retained in history.</summary>
         public Bitmap? SourceFrame { get; init; }
         public AnalysisDetection? Detection { get; init; }
     }
+
     public sealed record AnalysisHistoryItem(Bitmap Crop, AnalysisDetection Detection, DateTime Timestamp)
     {
         public Bitmap? SourceFrame { get; init; }
     }
+
     public sealed record LiveOverlayPoint(double X, double Y);
+
     public sealed record LiveOverlayRect(int X, int Y, int Width, int Height);
+
     public sealed record LiveOverlayRoi(string Id, string Name, bool Enabled, IReadOnlyList<LiveOverlayPoint> Points);
+
     public sealed record LiveOverlayDetection(
         string Kind,
         string Label,
@@ -228,6 +248,7 @@ public class CameraRuntime : IDisposable
         LiveOverlayRect Bounds,
         int? TrackId,
         bool Accepted);
+
     public sealed record LiveOverlayPrimitive(
         string Kind,
         IReadOnlyList<LiveOverlayPoint> Points,
@@ -238,6 +259,7 @@ public class CameraRuntime : IDisposable
         int Blue,
         int Thickness,
         bool Filled);
+
     public sealed record LiveOverlaySnapshot(
         int Width,
         int Height,
@@ -282,6 +304,7 @@ public class CameraRuntime : IDisposable
         _completionWorker?.Invalidate();
         StatusChanged?.Invoke(this, state, false);
     }
+
     private void FrameSource_ErrorOccurred(Exception error) => StatusChanged?.Invoke(this, error.Message, true);
 
     // Called on the source callback while the Mat is borrowed, after the runtime has stamped it.
@@ -504,7 +527,11 @@ public class CameraRuntime : IDisposable
             StatusChanged?.Invoke(this, "Camera is disabled.", true);
             return;
         }
-        if (string.IsNullOrWhiteSpace(Settings.SourceUrl)) { StatusChanged?.Invoke(this, "Camera source is empty.", true); return; }
+        if (string.IsNullOrWhiteSpace(Settings.SourceUrl))
+        {
+            StatusChanged?.Invoke(this, "Camera source is empty.", true);
+            return;
+        }
         bool tracked = Settings.Rois.Where(r => r.Enabled).SelectMany(r => r.Processing).Any(t => t.Enabled && t.ExecutionMode == "TrackAndQueue");
         if (tracked && !_enableTrackingCompletion)
         {
@@ -518,21 +545,39 @@ public class CameraRuntime : IDisposable
                 _completionWorker = new TrackingCompletionWorker(Settings, ProcessingModules, PublishCompletedDetection,
                     message => StatusChanged?.Invoke(this, message, true));
             }
-            catch (Exception ex) { StatusChanged?.Invoke(this, ex.Message, true); return; }
+            catch (Exception ex)
+            {
+                StatusChanged?.Invoke(this, ex.Message, true);
+                return;
+            }
         }
         RebuildRoiPipelines();
         FrameSource.Configure(Settings.SourceUrl, Settings.Transport, Settings.ReconnectDelaySec * 1000);
-        _motionActive = false; _motionActiveUntilTicks = 0;
-        foreach (var m in _motionDetectors.Values) m.Dispose(); _motionDetectors.Clear();
-        _processed = 0; _stats.Restart(); _nextPreviewTicks = Stopwatch.GetTimestamp();
+        _motionActive = false;
+        _motionActiveUntilTicks = 0;
+        foreach (var m in _motionDetectors.Values) m.Dispose();
+        _motionDetectors.Clear();
+        _processed = 0;
+        _stats.Restart();
+        _nextPreviewTicks = Stopwatch.GetTimestamp();
         var cts = new CancellationTokenSource();
         _cts = cts;
-        _previewThread = new Thread(() => PreviewLoop(cts.Token)) { IsBackground = true, Name = $"PreviewLoop-{Settings.Name}", Priority = ThreadPriority.BelowNormal };
+        _previewThread = new Thread(() => PreviewLoop(cts.Token))
+        {
+            IsBackground = true,
+            Name = $"PreviewLoop-{Settings.Name}",
+            Priority = ThreadPriority.BelowNormal
+        };
         // Keep the web/API thread pool responsive when an ONNX session is
         // configured with multiple intra-op workers. Native workers are still
         // controlled by the model's thread setting, but the camera scheduler
         // itself should yield to interactive/service traffic.
-        _thread = new Thread(() => ProcessLoop(cts.Token)) { IsBackground = true, Name = $"DetectLoop-{Settings.Name}", Priority = ThreadPriority.BelowNormal };
+        _thread = new Thread(() => ProcessLoop(cts.Token))
+        {
+            IsBackground = true,
+            Name = $"DetectLoop-{Settings.Name}",
+            Priority = ThreadPriority.BelowNormal
+        };
         _running = true;
         _previewThread.Start();
         FrameSource.Start();
@@ -554,11 +599,13 @@ public class CameraRuntime : IDisposable
         _thread = null;
         _previewThread = null;
         DrainPreviewFrame();
-        _cts?.Dispose(); _cts = null;
+        _cts?.Dispose();
+        _cts = null;
         FrameSource.Stop();
         _completionWorker?.Dispose();
         _completionWorker = null;
-        foreach (var m in _motionDetectors.Values) m.Dispose(); _motionDetectors.Clear();
+        foreach (var m in _motionDetectors.Values) m.Dispose();
+        _motionDetectors.Clear();
         StatusChanged?.Invoke(this, "Stopped", false);
     }
 
@@ -596,12 +643,21 @@ public class CameraRuntime : IDisposable
                     bool motion = false;
                     foreach (var r in motionRois)
                     {
-                        if (r.Polygon.Length < 3 || r.Bounds.Width < 32 || r.Bounds.Height < 32) continue;
+                        if (r.Polygon.Length < 3 || r.Bounds.Width < 32 || r.Bounds.Height < 32)
+                            continue;
                         if (!_motionDetectors.TryGetValue(r.Name, out var md))
-                        { md = new MotionDetector(320, 180, Settings.MotionThreshold, Settings.MotionChangedPercent); _motionDetectors[r.Name] = md; }
+                        {
+                            md = new MotionDetector(320, 180, Settings.MotionThreshold, Settings.MotionChangedPercent);
+                            _motionDetectors[r.Name] = md;
+                        }
                         motion |= md.HasMotion(frame, r.Bounds, ToLocalPolygon(r.Polygon, r.Bounds));
                     }
-                    if (motion) { _motionActive = true; _motionActiveUntilTicks = now + Stopwatch.Frequency * Math.Max(100, Settings.MotionHoldMs) / 1000; nextDetectionTicks = 0; }
+                    if (motion)
+                    {
+                        _motionActive = true;
+                        _motionActiveUntilTicks = now + Stopwatch.Frequency * Math.Max(100, Settings.MotionHoldMs) / 1000;
+                        nextDetectionTicks = 0;
+                    }
                     else if (_motionActive && now > _motionActiveUntilTicks) { _motionActive = false; }
                 }
                 else if (!Settings.MotionGateEnabled) _motionActive = true;
@@ -627,14 +683,16 @@ public class CameraRuntime : IDisposable
                         using Mat rawFrame = frame.Clone();
                         CameraPipelineCoordinator.PipelineExecutionResult execution = RunPipelines(frame, rois);
                         var trackedDetections = execution.Detections.Where(IsTrackPending).ToArray();
-                        if (trackedDetections.Length > 0) _completionWorker?.Offer(rawFrame, trackedDetections, stamp.ReceivedAtUtc, stamp.Sequence, stamp.CompletionGeneration);
+                        if (trackedDetections.Length > 0)
+                            _completionWorker?.Offer(rawFrame, trackedDetections, stamp.ReceivedAtUtc, stamp.Sequence, stamp.CompletionGeneration);
                         // Color and direction are optional attributes, never acceptance criteria.
                         long readTime = Environment.TickCount64;
                         var completedInline = execution.Detections.Where(d => !IsTrackPending(d) &&
                             plateReads.CanPublish(d, rawFrame, stamp.ReceivedAtUtc, stamp.Sequence, readTime)).ToArray();
                         if (_completionWorker is not null)
                             for (int i = 0; i < execution.Detections.Count; i++)
-                                if (IsTrackPending(execution.Detections[i])) execution.Detections[i] = _completionWorker.Display(execution.Detections[i]);
+                                if (IsTrackPending(execution.Detections[i]))
+                                    execution.Detections[i] = _completionWorker.Display(execution.Detections[i]);
                         if (execution.Detections.Count > 0)
                             StoreLatestRawFrame(rawFrame, stamp.Sequence);
                         UpdatePlateOverlays(frame, execution.Detections);
@@ -991,7 +1049,8 @@ public class CameraRuntime : IDisposable
             Rectangle bounds = Rectangle.Intersect(detection.Bounds, new Rectangle(Point.Empty, frame.Size));
             if (bounds.Width <= 0 || bounds.Height <= 0) continue;
             DateTime timestamp = observedAt?.ToUniversalTime() ?? DateTime.UtcNow;
-            if (!_historyCooldown.TryRecord(GetHistoryRepeatKey(detection), timestamp, GetHistoryEventCooldownSeconds(detection))) continue;
+            if (!_historyCooldown.TryRecord(GetHistoryRepeatKey(detection), timestamp, GetHistoryEventCooldownSeconds(detection)))
+                continue;
             using var cropView = new Mat(frame, bounds);
             using var crop = cropView.Clone();
             using Bitmap bitmap = crop.ToBitmap();
@@ -1275,7 +1334,8 @@ public class CameraRuntime : IDisposable
             Rectangle bounds = Rectangle.Intersect(detection.Bounds, new Rectangle(Point.Empty, frame.Size));
             if (bounds.Width <= 0 || bounds.Height <= 0) continue;
             DateTime timestamp = observedAt?.ToUniversalTime() ?? DateTime.UtcNow;
-            if (!_historyCooldown.TryRecord(GetHistoryRepeatKey(detection), timestamp, GetHistoryEventCooldownSeconds(detection))) continue;
+            if (!_historyCooldown.TryRecord(GetHistoryRepeatKey(detection), timestamp, GetHistoryEventCooldownSeconds(detection)))
+                continue;
             using var cropView = new Mat(frame, bounds);
             using var crop = cropView.Clone();
             using Bitmap bitmap = crop.ToBitmap();
@@ -1525,9 +1585,28 @@ public class CameraRuntime : IDisposable
             return roi with { Polygon = scaled, Bounds = GetPolygonBounds(scaled, size) };
         }).ToList();
     }
-    private PointF[] GetRoiPolygon(Size size){if(!Settings.RoiEnabled)return [new(0,0),new(size.Width-1,0),new(size.Width-1,size.Height-1),new(0,size.Height-1)];if(Settings.RoiPolygon.Count>=3)return Settings.RoiPolygon.Select(p=>new PointF((float)Math.Clamp(p.X,0,1)*(size.Width-1),(float)Math.Clamp(p.Y,0,1)*(size.Height-1))).ToArray();double l=Math.Clamp(Settings.RoiLeft,0,1),t=Math.Clamp(Settings.RoiTop,0,1),r=Math.Clamp(Settings.RoiRight,l+.01,1),b=Math.Clamp(Settings.RoiBottom,t+.01,1);return[new((float)(size.Width*l),(float)(size.Height*t)),new((float)(size.Width*r),(float)(size.Height*t)),new((float)(size.Width*r),(float)(size.Height*b)),new((float)(size.Width*l),(float)(size.Height*b))];}
-    private static Rectangle GetPolygonBounds(PointF[] p,Size s){if(p.Length<3)return Rectangle.Empty;float minX=p.Min(x=>x.X),maxX=p.Max(x=>x.X),minY=p.Min(x=>x.Y),maxY=p.Max(x=>x.Y);int x=Math.Clamp((int)Math.Floor(minX),0,s.Width-1),y=Math.Clamp((int)Math.Floor(minY),0,s.Height-1);int x2=Math.Clamp((int)Math.Ceiling(maxX),x+1,s.Width),y2=Math.Clamp((int)Math.Ceiling(maxY),y+1,s.Height);return new(x,y,Math.Max(1,x2-x),Math.Max(1,y2-y));}
-    private static Point[] ToLocalPolygon(PointF[] p,Rectangle b)=>p.Select(x=>new Point(Math.Clamp((int)Math.Round(x.X-b.X),0,Math.Max(0,b.Width-1)),Math.Clamp((int)Math.Round(x.Y-b.Y),0,Math.Max(0,b.Height-1)))).ToArray();
+
+    private PointF[] GetRoiPolygon(Size size)
+    {
+        if (!Settings.RoiEnabled)
+            return [new(0, 0), new(size.Width - 1, 0), new(size.Width - 1, size.Height - 1), new(0, size.Height - 1)];
+        if (Settings.RoiPolygon.Count >= 3)
+            return Settings.RoiPolygon.Select(p => new PointF((float)Math.Clamp(p.X, 0, 1) * (size.Width - 1), (float)Math.Clamp(p.Y, 0, 1) * (size.Height - 1))).ToArray();
+        double l = Math.Clamp(Settings.RoiLeft, 0, 1), t = Math.Clamp(Settings.RoiTop, 0, 1), r = Math.Clamp(Settings.RoiRight, l + .01, 1), b = Math.Clamp(Settings.RoiBottom, t + .01, 1);
+        return [new((float)(size.Width * l), (float)(size.Height * t)), new((float)(size.Width * r), (float)(size.Height * t)), new((float)(size.Width * r), (float)(size.Height * b)), new((float)(size.Width * l), (float)(size.Height * b))];
+    }
+
+    private static Rectangle GetPolygonBounds(PointF[] p, Size s)
+    {
+        if (p.Length < 3) return Rectangle.Empty;
+        float minX = p.Min(x => x.X), maxX = p.Max(x => x.X), minY = p.Min(x => x.Y), maxY = p.Max(x => x.Y);
+        int x = Math.Clamp((int)Math.Floor(minX), 0, s.Width - 1), y = Math.Clamp((int)Math.Floor(minY), 0, s.Height - 1);
+        int x2 = Math.Clamp((int)Math.Ceiling(maxX), x + 1, s.Width), y2 = Math.Clamp((int)Math.Ceiling(maxY), y + 1, s.Height);
+        return new(x, y, Math.Max(1, x2 - x), Math.Max(1, y2 - y));
+    }
+
+    private static Point[] ToLocalPolygon(PointF[] p, Rectangle b) => p.Select(x => new Point(Math.Clamp((int)Math.Round(x.X - b.X), 0, Math.Max(0, b.Width - 1)), Math.Clamp((int)Math.Round(x.Y - b.Y), 0, Math.Max(0, b.Height - 1)))).ToArray();
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
@@ -1556,252 +1635,3 @@ public class CameraRuntime : IDisposable
         GC.SuppressFinalize(this);
     }
 }
-
-internal static class CameraHistoryArchive
-{
-    private const int MaxEntriesPerCamera = 100;
-    private static readonly object Gate = new();
-    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = false, PropertyNameCaseInsensitive = true };
-    private static string FilePath => Path.Combine(AppContext.BaseDirectory, "history-archive.json");
-
-    private sealed class Entry
-    {
-        public string CameraId { get; set; } = string.Empty;
-        public string Kind { get; set; } = string.Empty;
-        public string Text { get; set; } = string.Empty;
-        public string Label { get; set; } = string.Empty;
-        public float Confidence { get; set; }
-        public DateTime Timestamp { get; set; }
-        public string OwnerKey { get; set; } = string.Empty;
-        public int? TrackId { get; set; }
-        public int X { get; set; }
-        public int Y { get; set; }
-        public int Width { get; set; }
-        public int Height { get; set; }
-        public string? IdentityId { get; set; }
-        public float Similarity { get; set; }
-        public int PersonNumber { get; set; }
-        public bool IsUnknown { get; set; }
-        public bool Recognized { get; set; }
-        public string CropBase64 { get; set; } = string.Empty;
-    }
-
-    public static bool TryAppendPlate(string cameraId, CameraRuntime.HistoryItem item)
-    {
-        return TryAppend(new Entry
-        {
-            CameraId = cameraId,
-            Kind = "Plate",
-            Text = item.Text,
-            Label = item.Text,
-            Confidence = item.Confidence,
-            Timestamp = item.Timestamp,
-            OwnerKey = item.OwnerKey,
-            CropBase64 = EncodeCrop(item.Crop)
-        });
-    }
-
-    public static bool TryAppendAnalysis(string cameraId, CameraRuntime.AnalysisHistoryItem item)
-    {
-        AnalysisDetection detection = item.Detection;
-        string? identityId = detection.Metadata?.TryGetValue("IdentityId", out object? identityValue) == true
-            ? identityValue as string
-            : null;
-        return TryAppend(new Entry
-        {
-            CameraId = cameraId,
-            Kind = detection.Kind.ToString(),
-            Label = detection.Label,
-            Confidence = detection.Confidence,
-            Timestamp = item.Timestamp,
-            OwnerKey = GetOwnerKey(detection),
-            TrackId = detection.TrackId,
-            X = detection.Bounds.X,
-            Y = detection.Bounds.Y,
-            Width = detection.Bounds.Width,
-            Height = detection.Bounds.Height,
-            IdentityId = identityId,
-            Similarity = GetFloat(detection, "Similarity"),
-            PersonNumber = GetInt(detection, "PersonNumber"),
-            IsUnknown = GetBool(detection, "IsUnknown"),
-            Recognized = GetBool(detection, "Recognized"),
-            CropBase64 = EncodeCrop(item.Crop)
-        });
-    }
-
-    public static bool TryAppendFace(string cameraId, CameraRuntime.AnalysisHistoryItem item) => TryAppendAnalysis(cameraId, item);
-
-    public static IReadOnlyList<CameraRuntime.HistoryItem> LoadPlate(string cameraId)
-    {
-        lock (Gate)
-        {
-            return ReadEntries()
-                .Where(entry => entry.CameraId == cameraId && entry.Kind == "Plate")
-                .OrderByDescending(entry => entry.Timestamp)
-                .Select(entry => DecodeCrop(entry.CropBase64) is Bitmap crop
-                    ? new CameraRuntime.HistoryItem(crop, entry.Text, entry.Confidence, entry.Timestamp, entry.OwnerKey)
-                    : null)
-                .Where(item => item is not null)
-                .Cast<CameraRuntime.HistoryItem>()
-                .ToArray();
-        }
-    }
-
-    public static IReadOnlyList<CameraRuntime.AnalysisHistoryItem> LoadAnalysis(string cameraId, AnalysisKind? kind = null)
-    {
-        lock (Gate)
-        {
-            return ReadEntries()
-                .Where(entry => entry.CameraId == cameraId && (kind is null || entry.Kind == kind.Value.ToString()))
-                .OrderByDescending(entry => entry.Timestamp)
-                .Select(entry =>
-                {
-                    Bitmap? crop = DecodeCrop(entry.CropBase64);
-                    if (crop is null) return null;
-                    AnalysisKind detectionKind = Enum.TryParse<AnalysisKind>(entry.Kind, true, out AnalysisKind parsed)
-                        ? parsed
-                        : AnalysisKind.Face;
-                    var metadata = new Dictionary<string, object?>
-                    {
-                        ["IdentityId"] = entry.IdentityId,
-                        ["Similarity"] = entry.Similarity,
-                        ["PersonNumber"] = entry.PersonNumber,
-                        ["IsUnknown"] = entry.IsUnknown,
-                        ["Recognized"] = entry.Recognized,
-                        ["Accepted"] = true
-                    };
-                    var detection = new AnalysisDetection(
-                        detectionKind,
-                        entry.Label,
-                        entry.Confidence,
-                        new Rectangle(entry.X, entry.Y, entry.Width, entry.Height),
-                        entry.TrackId,
-                        metadata);
-                    return new CameraRuntime.AnalysisHistoryItem(crop, detection, entry.Timestamp);
-                })
-                .Where(item => item is not null)
-                .Cast<CameraRuntime.AnalysisHistoryItem>()
-                .ToArray();
-        }
-    }
-
-    public static IReadOnlyList<CameraRuntime.AnalysisHistoryItem> LoadFace(string cameraId) => LoadAnalysis(cameraId, AnalysisKind.Face);
-    public static IReadOnlyList<CameraRuntime.AnalysisHistoryItem> LoadPalm(string cameraId) => LoadAnalysis(cameraId, AnalysisKind.Palm);
-
-    public static void Remove(string cameraId, DateTime? fromUtc, DateTime? toUtc)
-    {
-        lock (Gate)
-        {
-            List<Entry> entries = ReadEntries().ToList();
-            entries.RemoveAll(entry => entry.CameraId == cameraId &&
-                (!fromUtc.HasValue || entry.Timestamp.ToUniversalTime() >= fromUtc.Value) &&
-                (!toUtc.HasValue || entry.Timestamp.ToUniversalTime() <= toUtc.Value));
-            WriteEntries(entries);
-        }
-    }
-
-    private static bool TryAppend(Entry entry)
-    {
-        if (string.IsNullOrWhiteSpace(entry.CropBase64)) return false;
-        lock (Gate)
-        {
-            try
-            {
-                List<Entry> entries = ReadEntries().ToList();
-                entries.Add(entry);
-                List<Entry> cameraEntries = entries
-                    .Where(item => item.CameraId == entry.CameraId)
-                    .OrderByDescending(item => item.Timestamp)
-                    .Take(MaxEntriesPerCamera)
-                    .ToList();
-                entries.RemoveAll(item => item.CameraId == entry.CameraId);
-                entries.AddRange(cameraEntries);
-
-                WriteEntries(entries);
-                return true;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-    }
-
-    private static IReadOnlyList<Entry> ReadEntries()
-    {
-        try
-        {
-            if (!File.Exists(FilePath)) return [];
-            return JsonSerializer.Deserialize<List<Entry>>(File.ReadAllText(FilePath), JsonOptions) ?? [];
-        }
-        catch
-        {
-            return [];
-        }
-    }
-
-    private static void WriteEntries(IReadOnlyList<Entry> entries)
-    {
-        string path = FilePath;
-        string tempPath = path + ".tmp";
-        File.WriteAllText(tempPath, JsonSerializer.Serialize(entries, JsonOptions), Encoding.UTF8);
-        File.Move(tempPath, path, true);
-    }
-
-    private static string EncodeCrop(Bitmap bitmap)
-    {
-        try
-        {
-            using var stream = new MemoryStream();
-            bitmap.Save(stream, ImageFormat.Jpeg);
-            return Convert.ToBase64String(stream.ToArray());
-        }
-        catch
-        {
-            return string.Empty;
-        }
-    }
-
-    private static Bitmap? DecodeCrop(string value)
-    {
-        try
-        {
-            using var stream = new MemoryStream(Convert.FromBase64String(value));
-            using var source = new Bitmap(stream);
-            return new Bitmap(source);
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static string GetOwnerKey(AnalysisDetection detection)
-    {
-        string roi = detection.Metadata?.TryGetValue("RoiName", out object? roiValue) == true &&
-            roiValue is string roiName && !string.IsNullOrWhiteSpace(roiName)
-            ? roiName
-            : "camera-default";
-        string processing = detection.Metadata?.TryGetValue("ProcessingItemId", out object? processingValue) == true &&
-            processingValue is string processingId && !string.IsNullOrWhiteSpace(processingId)
-            ? processingId
-            : "camera-default";
-        return $"{roi}:{processing}";
-    }
-
-    private static float GetFloat(AnalysisDetection detection, string key) =>
-        detection.Metadata?.TryGetValue(key, out object? value) == true && value is not null
-            ? Convert.ToSingle(value, System.Globalization.CultureInfo.InvariantCulture)
-            : 0f;
-
-    private static int GetInt(AnalysisDetection detection, string key) =>
-        detection.Metadata?.TryGetValue(key, out object? value) == true && value is not null
-            ? Convert.ToInt32(value, System.Globalization.CultureInfo.InvariantCulture)
-            : 0;
-
-    private static bool GetBool(AnalysisDetection detection, string key) =>
-        detection.Metadata?.TryGetValue(key, out object? value) == true && value is bool flag && flag;
-}
-
-
-

@@ -152,7 +152,11 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
             {
                 ClearPreviewDemand(camera.Settings.Id);
                 DetachCamera(camera);
-                try { camera.Stop(); } catch (Exception ex) { _logger.LogWarning(ex, "Failed to stop camera {CameraId}.", camera.Settings.Id); }
+                try { camera.Stop(); }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to stop camera {CameraId}.", camera.Settings.Id);
+                }
                 camera.Dispose();
             }
 
@@ -220,7 +224,8 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
     {
         lock (_cameraControlGate)
         {
-            if (_shutdown.IsCancellationRequested || !TryGetCamera(cameraId, out Camera? camera) || camera is null) return false;
+            if (_shutdown.IsCancellationRequested || !TryGetCamera(cameraId, out Camera? camera) || camera is null)
+                return false;
             if (!camera.Settings.Enabled) return false;
             UpdatePreviewDemand(cameraId);
             camera.Start();
@@ -330,7 +335,8 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
             lock (_gate) _settings = settings;
             foreach (string cameraId in _latestFrames.Keys.ToArray())
             {
-                if (settings.Cameras.Any(camera => camera.Enabled && camera.Id.Equals(cameraId, StringComparison.OrdinalIgnoreCase))) continue;
+                if (settings.Cameras.Any(camera => camera.Enabled && camera.Id.Equals(cameraId, StringComparison.OrdinalIgnoreCase)))
+                    continue;
                 if (_latestFrames.TryRemove(cameraId, out LatestFrameSlot? removed)) removed.Dispose();
             }
             foreach (CameraSettings cameraSettings in settings.Cameras.ToArray())
@@ -340,7 +346,8 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
 
     public Bitmap? GetLatestFrame(string cameraId)
     {
-        if (!TryGetCamera(cameraId, out Camera? camera) || camera is null || !camera.Settings.Enabled) return null;
+        if (!TryGetCamera(cameraId, out Camera? camera) || camera is null || !camera.Settings.Enabled)
+            return null;
         RequestSnapshotPreview(cameraId);
         if (!_latestFrames.TryGetValue(cameraId, out LatestFrameSlot? slot)) return null;
         return slot.TryClone(out _);
@@ -379,7 +386,8 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
             using Mat source = CvInvoke.Imread(temporaryPath, ImreadModes.AnyColor);
             FaceEnrollment enrollment = pipeline.CreateEnrollment(source);
             FaceIdentity? person = FaceDatabase.Identities.FirstOrDefault(item => item.Id == personId);
-            if (person is null && string.IsNullOrWhiteSpace(personName)) throw new InvalidOperationException("A person id or name is required.");
+            if (person is null && string.IsNullOrWhiteSpace(personName))
+                throw new InvalidOperationException("A person id or name is required.");
             return FaceDatabase.RegisterSample(
                 person?.Name ?? personName!, enrollment.Embedding, enrollment.FaceImage,
                 Path.GetFileName(fileName), personId: person?.Id ?? personId,
@@ -405,7 +413,8 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
             using Mat source = CvInvoke.Imread(temporaryPath, ImreadModes.AnyColor);
             PalmEnrollment enrollment = pipeline.CreateEnrollment(source);
             PalmIdentity? person = string.IsNullOrWhiteSpace(personId) ? null : PalmDatabase.Identities.FirstOrDefault(item => item.Id == personId);
-            if (person is null && string.IsNullOrWhiteSpace(personName)) throw new InvalidOperationException("A palm owner id or name is required.");
+            if (person is null && string.IsNullOrWhiteSpace(personName))
+                throw new InvalidOperationException("A palm owner id or name is required.");
             return PalmDatabase.RegisterSample(person?.Name ?? personName!, enrollment.Embedding, enrollment.PalmImage,
                 Path.GetFileName(fileName), personId: person?.Id, detectionConfidence: enrollment.DetectionConfidence);
         }
@@ -464,7 +473,8 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
             // same id. Encoding and sending run outside this host lock.
             lock (_gate)
             {
-                if (!_cameras.TryGetValue(cameraId, out Camera? current) || !ReferenceEquals(current, camera)) return;
+                if (!_cameras.TryGetValue(cameraId, out Camera? current) || !ReferenceEquals(current, camera))
+                    return;
                 CameraRuntime.PreviewFrameTiming timing = camera.PreviewTiming;
                 if (_webrtc.HasViewers(cameraId))
                     _webrtc.PushFrame(cameraId, frame, timing.Sequence, timing.ReceivedTimestamp);
@@ -472,7 +482,10 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
                     retained = StoreSnapshot(cameraId, frame, timing.Sequence);
             }
         }
-        catch (Exception ex) { _logger.LogDebug(ex, "Failed to store latest frame for {CameraId}.", camera.Settings.Id); }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Failed to store latest frame for {CameraId}.", camera.Settings.Id);
+        }
         finally
         {
             // The snapshot store may take ownership; the gateway only borrows
@@ -481,8 +494,12 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
         }
     }
 
-    private void Camera_FrameResultsReady(CameraRuntime camera, IReadOnlyList<AnalysisDetection> detections,
-        Mat frame, DateTime observedAt, long sequence)
+    private void Camera_FrameResultsReady(
+        CameraRuntime camera,
+        IReadOnlyList<AnalysisDetection> detections,
+        Mat frame,
+        DateTime observedAt,
+        long sequence)
     {
         AnalysisDetection[] accepted = detections.Where(detection =>
             (detection.Kind == AnalysisKind.Plate || detection.Kind == AnalysisKind.Face || detection.Kind == AnalysisKind.Palm) && IsAccepted(detection)).ToArray();
@@ -490,8 +507,12 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
         EnqueueDetections(camera, accepted, frame.ToBitmap(), observedAt, sequence);
     }
 
-    private void Camera_RejectedPlateResultsReady(CameraRuntime camera, IReadOnlyList<AnalysisDetection> detections,
-        Mat sourceFrame, DateTime observedAtUtc, long frameSequence)
+    private void Camera_RejectedPlateResultsReady(
+        CameraRuntime camera,
+        IReadOnlyList<AnalysisDetection> detections,
+        Mat sourceFrame,
+        DateTime observedAtUtc,
+        long frameSequence)
     {
         var recording = _settingsStore.RejectedPlateRecording;
         if (!recording.Enabled) return;
@@ -500,8 +521,12 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
             EnqueueDetections(camera, eligible, sourceFrame.ToBitmap(), observedAtUtc, frameSequence);
     }
 
-    private void EnqueueDetections(CameraRuntime camera, IReadOnlyList<AnalysisDetection> detections,
-        Bitmap raw, DateTime timestamp, long frameSequence)
+    private void EnqueueDetections(
+        CameraRuntime camera,
+        IReadOnlyList<AnalysisDetection> detections,
+        Bitmap raw,
+        DateTime timestamp,
+        long frameSequence)
     {
         var current = new List<PendingComponent>(detections.Count);
         try
@@ -516,15 +541,27 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
                     bounds, raw,
                     frameSequence, timestamp));
             }
-            if (current.Count == 0) { raw.Dispose(); return; }
+            if (current.Count == 0)
+            {
+                raw.Dispose();
+                return;
+            }
             var work = new DetectionWork(camera.Settings.Id, current, "Independent", camera.TrackingSessionId);
             if (!_eventQueue.Writer.TryWrite(work))
             {
                 // Backpressure inference rather than dropping observations or
                 // accumulating full-resolution frames. Capture still owns newest frame.
                 try { _eventQueue.Writer.WriteAsync(work, _shutdown.Token).AsTask().GetAwaiter().GetResult(); }
-                catch (OperationCanceledException) { Interlocked.Increment(ref _droppedEventCount); work.Dispose(); }
-                catch (ChannelClosedException) { Interlocked.Increment(ref _droppedEventCount); work.Dispose(); }
+                catch (OperationCanceledException)
+                {
+                    Interlocked.Increment(ref _droppedEventCount);
+                    work.Dispose();
+                }
+                catch (ChannelClosedException)
+                {
+                    Interlocked.Increment(ref _droppedEventCount);
+                    work.Dispose();
+                }
             }
         }
         catch
@@ -537,7 +574,9 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
     private static Channel<DetectionWork> CreateEventQueue(int configuredCapacity) =>
         Channel.CreateBounded<DetectionWork>(new BoundedChannelOptions(Math.Clamp(configuredCapacity, 1, 8))
         {
-            SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.Wait,
+            SingleReader = true,
+            SingleWriter = false,
+            FullMode = BoundedChannelFullMode.Wait,
             AllowSynchronousContinuations = false
         });
 
@@ -556,7 +595,10 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
             var batch = new EventBatch(work, _settingsStore.Service);
             try { await PersistRecordsAsync(batch, cancellationToken); }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
-            catch (Exception ex) { _logger.LogError(ex, "Failed to persist detection event for camera {CameraId}.", work.CameraId); }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to persist detection event for camera {CameraId}.", work.CameraId);
+            }
             if (batch.Images.Count == 0 && batch.Scenarios.Count == 0)
             {
                 work.Dispose();
@@ -616,44 +658,45 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
         IReadOnlyList<DetectionEventEnvelope> recent = service.HistorySubscription.Profiles.Count == 0 ? [] :
             _eventStore.ReadObservations(work.CameraId, work.Timestamp.AddMilliseconds(-window));
         foreach (ClientSubscriptionProfile profile in service.HistorySubscription.Profiles)
-        foreach (DetectionEventEnvelope anchor in observations)
-        {
-            DetectionEventEnvelope? scenario = ScenarioEngine.Complete(profile, anchor, recent, service.Association.RequireSameRoi);
-            if (scenario is null || _eventStore.HasCompletion(scenario)) continue;
-            string historyKey = ScenarioEngine.CooldownKey(scenario);
-            var previousScenario = profile.CooldownSeconds > 0 ?
-                _eventStore.FindRecentHistoryRecord(historyKey, scenario.OccurredAtUtc.AddSeconds(-profile.CooldownSeconds)) : null;
-            if (previousScenario is not null)
+            foreach (DetectionEventEnvelope anchor in observations)
             {
-                _eventStore.TouchSighting(previousScenario, scenario.OccurredAtUtc, DetectionRepeatPolicy.FrameNumber(anchor), scenario.Source["processingSessionId"]?.ToString());
-                continue;
+                DetectionEventEnvelope? scenario = ScenarioEngine.Complete(profile, anchor, recent, service.Association.RequireSameRoi);
+                if (scenario is null || _eventStore.HasCompletion(scenario)) continue;
+                string historyKey = ScenarioEngine.CooldownKey(scenario);
+                var previousScenario = profile.CooldownSeconds > 0 ?
+                    _eventStore.FindRecentHistoryRecord(historyKey, scenario.OccurredAtUtc.AddSeconds(-profile.CooldownSeconds)) : null;
+                if (previousScenario is not null)
+                {
+                    _eventStore.TouchSighting(previousScenario, scenario.OccurredAtUtc, DetectionRepeatPolicy.FrameNumber(anchor), scenario.Source["processingSessionId"]?.ToString());
+                    continue;
+                }
+                scenario.Source["notificationSuppressed"] = false;
+                var matchingKeys = new JsonObject();
+                var suppressedKeys = new JsonObject();
+                foreach (TriggerDefinition trigger in service.Triggers)
+                {
+                    if (!TriggerTestEvaluator.Evaluate(trigger, scenario).Matched) continue;
+                    string key = ScenarioEngine.TriggerKey(trigger, scenario);
+                    if (trigger.CooldownSeconds > 0 && _eventStore.HasRecentTriggerEvent(trigger.Id, key, scenario.OccurredAtUtc.AddSeconds(-trigger.CooldownSeconds)))
+                        suppressedKeys[trigger.Id] = key;
+                    else matchingKeys[trigger.Id] = key;
+                }
+                scenario.Trigger = new JsonObject
+                {
+                    ["matched"] = matchingKeys.Count > 0,
+                    ["cooldownApplied"] = suppressedKeys.Count > 0,
+                    ["matchingTriggerIds"] = new JsonArray(matchingKeys.Select(pair => JsonValue.Create(pair.Key)).ToArray()),
+                    ["suppressedTriggerIds"] = new JsonArray(suppressedKeys.Select(pair => JsonValue.Create(pair.Key)).ToArray()),
+                    ["matchingTriggerKeys"] = matchingKeys,
+                    ["suppressedTriggerKeys"] = suppressedKeys
+                };
+                long recordStart = Stopwatch.GetTimestamp();
+                DetectionEventEnvelope stored = _eventStore.Append(scenario, historyKey, service.Invocations, awaitArtifacts: true);
+                batch.Scenarios.Add(stored);
+                _eventStore.TouchSighting(stored, scenario.OccurredAtUtc, DetectionRepeatPolicy.FrameNumber(anchor), scenario.Source["processingSessionId"]?.ToString());
+                RecordDuration.Record(Stopwatch.GetElapsedTime(recordStart).TotalMilliseconds);
+                await DeliverAsync(stored, EventAudience.History, service.Triggers, cancellationToken);
             }
-            scenario.Source["notificationSuppressed"] = false;
-            var matchingKeys = new JsonObject();
-            var suppressedKeys = new JsonObject();
-            foreach (TriggerDefinition trigger in service.Triggers)
-            {
-                if (!TriggerTestEvaluator.Evaluate(trigger, scenario).Matched) continue;
-                string key = ScenarioEngine.TriggerKey(trigger, scenario);
-                if (trigger.CooldownSeconds > 0 && _eventStore.HasRecentTriggerEvent(trigger.Id, key, scenario.OccurredAtUtc.AddSeconds(-trigger.CooldownSeconds)))
-                    suppressedKeys[trigger.Id] = key;
-                else matchingKeys[trigger.Id] = key;
-            }
-            scenario.Trigger = new JsonObject
-            {
-                ["matched"] = matchingKeys.Count > 0,
-                ["cooldownApplied"] = suppressedKeys.Count > 0,
-                ["matchingTriggerIds"] = new JsonArray(matchingKeys.Select(pair => JsonValue.Create(pair.Key)).ToArray()),
-                ["suppressedTriggerIds"] = new JsonArray(suppressedKeys.Select(pair => JsonValue.Create(pair.Key)).ToArray()),
-                ["matchingTriggerKeys"] = matchingKeys, ["suppressedTriggerKeys"] = suppressedKeys
-            };
-            long recordStart = Stopwatch.GetTimestamp();
-            DetectionEventEnvelope stored = _eventStore.Append(scenario, historyKey, service.Invocations, awaitArtifacts: true);
-            batch.Scenarios.Add(stored);
-            _eventStore.TouchSighting(stored, scenario.OccurredAtUtc, DetectionRepeatPolicy.FrameNumber(anchor), scenario.Source["processingSessionId"]?.ToString());
-            RecordDuration.Record(Stopwatch.GetElapsedTime(recordStart).TotalMilliseconds);
-            await DeliverAsync(stored, EventAudience.History, service.Triggers, cancellationToken);
-        }
     }
 
     private async Task CompleteArtifactsAsync(EventBatch batch, CancellationToken cancellationToken)
@@ -671,10 +714,12 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
                         lock (_artifactStore.RejectedPlateImageGate)
                         {
                             if (!_eventStore.ExistsRejectedPlate(observation.EventId)) continue;
-                            if (!SaveAndAttachImages(component, observation, batch.Settings.Retention.ArtifactDays, rejectedPlate)) continue;
+                            if (!SaveAndAttachImages(component, observation, batch.Settings.Retention.ArtifactDays, rejectedPlate))
+                                continue;
                         }
                     }
-                    else if (!SaveAndAttachImages(component, observation, batch.Settings.Retention.ArtifactDays, rejectedPlate)) continue;
+                    else if (!SaveAndAttachImages(component, observation, batch.Settings.Retention.ArtifactDays, rejectedPlate))
+                        continue;
                 }
                 catch (Exception)
                 {
@@ -710,7 +755,8 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
     {
         SaveObservationImages(component, observation, retentionDays);
         bool attached = rejectedPlate ? _eventStore.UpdateRejectedPlateArtifacts(observation) : _eventStore.UpdateObservationArtifacts(observation);
-        if (!attached) _artifactStore.DeleteObservationArtifacts(observation.EventId, observation.OccurredAtUtc, rejectedPlate);
+        if (!attached)
+            _artifactStore.DeleteObservationArtifacts(observation.EventId, observation.OccurredAtUtc, rejectedPlate);
         return attached;
     }
 
@@ -749,15 +795,19 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
         using var delivery = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         delivery.CancelAfter(TimeSpan.FromSeconds(2));
         long start = Stopwatch.GetTimestamp();
-        try { await DetectionHub.PublishAsync(_hub, record, delivery.Token, triggers, audience,
-            releaseForReplay: audience == EventAudience.Notifications ? _eventStore : null); }
+        try
+        {
+            await DetectionHub.PublishAsync(_hub, record, delivery.Token, triggers, audience,
+                        releaseForReplay: audience == EventAudience.Notifications ? _eventStore : null);
+        }
         catch (Exception)
         {
             _logger.LogWarning("Live delivery deferred for record {Sequence}; saved data remains available.", record.Sequence);
         }
         finally
         {
-            if (audience == EventAudience.History) HistorySendDuration.Record(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+            if (audience == EventAudience.History)
+                HistorySendDuration.Record(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
         }
     }
 
@@ -859,74 +909,89 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
 
         if (detection.Kind == AnalysisKind.Face)
         {
-            string? identityId = GetMetadataString(detection, "IdentityId");
-            float similarity = GetMetadataFloat(detection, "Similarity");
-            bool recognized = GetMetadataBool(detection, "Recognized");
-            bool unknown = string.IsNullOrWhiteSpace(identityId) || detection.Label.StartsWith("Unknown", StringComparison.OrdinalIgnoreCase);
-            component["label"] = !recognized ? "Face" : unknown ? "Unknown" : detection.Label;
-            component["recognitionStatus"] = !recognized ? "NotAttempted" : unknown ? "Unknown" : "Matched";
-            component["recognition"] = new JsonObject
-            {
-                ["personId"] = unknown || !recognized ? null : identityId,
-                ["name"] = unknown || !recognized ? null : detection.Label,
-                ["personNumber"] = unknown || !recognized ? 0 : GetMetadataInt(detection, "PersonNumber"),
-                ["isUnknown"] = GetMetadataBool(detection, "IsUnknown") || unknown,
-                ["similarity"] = recognized && !unknown ? similarity : null,
-                ["minimumSimilarity"] = GetMetadataFloat(detection, "FaceRecordConfidence"),
-                ["matchedSampleId"] = unknown || !recognized ? null : GetMetadataString(detection, "MatchedSampleId")
-            };
+            PopulateFaceComponent(component, detection);
         }
         else if (detection.Kind == AnalysisKind.Plate)
         {
-            string? rejectionReason = GetMetadataString(detection, "RejectionReason");
-            component["plateText"] = GetMetadataString(detection, "PlateText") ?? (rejectionReason is null ? detection.Label : "");
-            if (rejectionReason is not null) component["rejectionReason"] = rejectionReason;
-            component["plateConfidence"] = detection.Confidence;
-            component["plateThreshold"] = GetMetadataFloat(detection, "Threshold");
-            bool usesLatinAlphabet = GetMetadataString(detection, "PlateAlphabet") == "latin_plate";
-            component["isValidIranianPlate"] = !usesLatinAlphabet && GetMetadataBool(detection, "Accepted");
-            if (usesLatinAlphabet) component["plateAlphabet"] = "latin_plate";
-            component["recognitionConfidence"] = GetMetadataFloat(detection, "RecognitionConfidence");
-            component["recognitionModel"] = GetMetadataString(detection, "RecognitionModel");
-            component["recognitionSource"] = GetMetadataString(detection, "RecognitionSource");
-            component["ocrFallbackReason"] = GetMetadataString(detection, "OcrFallbackReason");
-            component["vehicleColor"] = new JsonObject
-            {
-                ["color"] = GetMetadataString(detection, "VehicleColor"),
-                ["status"] = GetMetadataString(detection, "VehicleColorStatus"),
-                ["score"] = GetMetadataFloat(detection, "VehicleColorScore"),
-                ["model"] = GetMetadataString(detection, "VehicleColorModel"),
-                ["vehicleDetectorModel"] = GetMetadataString(detection, "VehicleColorVehicleDetectorModel"),
-                ["vehicleDetectionScore"] = GetMetadataFloat(detection, "VehicleDetectionScore"),
-                ["reason"] = GetMetadataString(detection, "VehicleColorReason"),
-                ["cached"] = GetMetadataBool(detection, "VehicleColorCached"),
-                ["sampledAt"] = GetMetadataNode(detection, "VehicleColorSampledAt"),
-                ["bounds"] = GetMetadataNode(detection, "VehicleColorSampleBounds")
-            };
-            component["hasCharacterDetails"] = GetMetadataBool(detection, "HasCharacterDetails");
-            component["characters"] = GetMetadataNode(detection, "Characters") ?? new JsonArray();
+            PopulatePlateComponent(component, detection);
         }
         else if (detection.Kind == AnalysisKind.Palm)
         {
-            string? identityId = GetMetadataString(detection, "IdentityId");
-            float similarity = GetMetadataFloat(detection, "Similarity");
-            bool recognized = GetMetadataBool(detection, "Recognized");
-            bool unknown = string.IsNullOrWhiteSpace(identityId) || detection.Label.StartsWith("Unknown", StringComparison.OrdinalIgnoreCase);
-            component["label"] = !recognized ? "Palm" : unknown ? "Unknown" : detection.Label;
-            component["recognitionStatus"] = !recognized ? "NotAttempted" : unknown ? "Unknown" : "Matched";
-            component["recognition"] = new JsonObject
-            {
-                ["personId"] = unknown || !recognized ? null : identityId,
-                ["name"] = unknown || !recognized ? null : detection.Label,
-                ["personNumber"] = unknown || !recognized ? 0 : GetMetadataInt(detection, "PersonNumber"),
-                ["isUnknown"] = unknown,
-                ["similarity"] = recognized && !unknown ? similarity : null,
-                ["minimumSimilarity"] = GetMetadataFloat(detection, "PalmRecognitionThreshold"),
-                ["matchedSampleId"] = unknown || !recognized ? null : GetMetadataString(detection, "MatchedSampleId")
-            };
+            PopulatePalmComponent(component, detection);
         }
 
         return component;
+    }
+
+    private static void PopulateFaceComponent(JsonObject component, AnalysisDetection detection)
+    {
+        string? identityId = GetMetadataString(detection, "IdentityId");
+        float similarity = GetMetadataFloat(detection, "Similarity");
+        bool recognized = GetMetadataBool(detection, "Recognized");
+        bool unknown = string.IsNullOrWhiteSpace(identityId) || detection.Label.StartsWith("Unknown", StringComparison.OrdinalIgnoreCase);
+        component["label"] = !recognized ? "Face" : unknown ? "Unknown" : detection.Label;
+        component["recognitionStatus"] = !recognized ? "NotAttempted" : unknown ? "Unknown" : "Matched";
+        component["recognition"] = new JsonObject
+        {
+            ["personId"] = unknown || !recognized ? null : identityId,
+            ["name"] = unknown || !recognized ? null : detection.Label,
+            ["personNumber"] = unknown || !recognized ? 0 : GetMetadataInt(detection, "PersonNumber"),
+            ["isUnknown"] = GetMetadataBool(detection, "IsUnknown") || unknown,
+            ["similarity"] = recognized && !unknown ? similarity : null,
+            ["minimumSimilarity"] = GetMetadataFloat(detection, "FaceRecordConfidence"),
+            ["matchedSampleId"] = unknown || !recognized ? null : GetMetadataString(detection, "MatchedSampleId")
+        };
+    }
+
+    private static void PopulatePlateComponent(JsonObject component, AnalysisDetection detection)
+    {
+        string? rejectionReason = GetMetadataString(detection, "RejectionReason");
+        component["plateText"] = GetMetadataString(detection, "PlateText") ?? (rejectionReason is null ? detection.Label : "");
+        if (rejectionReason is not null) component["rejectionReason"] = rejectionReason;
+        component["plateConfidence"] = detection.Confidence;
+        component["plateThreshold"] = GetMetadataFloat(detection, "Threshold");
+        bool usesLatinAlphabet = GetMetadataString(detection, "PlateAlphabet") == "latin_plate";
+        component["isValidIranianPlate"] = !usesLatinAlphabet && GetMetadataBool(detection, "Accepted");
+        if (usesLatinAlphabet) component["plateAlphabet"] = "latin_plate";
+        component["recognitionConfidence"] = GetMetadataFloat(detection, "RecognitionConfidence");
+        component["recognitionModel"] = GetMetadataString(detection, "RecognitionModel");
+        component["recognitionSource"] = GetMetadataString(detection, "RecognitionSource");
+        component["ocrFallbackReason"] = GetMetadataString(detection, "OcrFallbackReason");
+        component["vehicleColor"] = new JsonObject
+        {
+            ["color"] = GetMetadataString(detection, "VehicleColor"),
+            ["status"] = GetMetadataString(detection, "VehicleColorStatus"),
+            ["score"] = GetMetadataFloat(detection, "VehicleColorScore"),
+            ["model"] = GetMetadataString(detection, "VehicleColorModel"),
+            ["vehicleDetectorModel"] = GetMetadataString(detection, "VehicleColorVehicleDetectorModel"),
+            ["vehicleDetectionScore"] = GetMetadataFloat(detection, "VehicleDetectionScore"),
+            ["reason"] = GetMetadataString(detection, "VehicleColorReason"),
+            ["cached"] = GetMetadataBool(detection, "VehicleColorCached"),
+            ["sampledAt"] = GetMetadataNode(detection, "VehicleColorSampledAt"),
+            ["bounds"] = GetMetadataNode(detection, "VehicleColorSampleBounds")
+        };
+        component["hasCharacterDetails"] = GetMetadataBool(detection, "HasCharacterDetails");
+        component["characters"] = GetMetadataNode(detection, "Characters") ?? new JsonArray();
+    }
+
+    private static void PopulatePalmComponent(JsonObject component, AnalysisDetection detection)
+    {
+        string? identityId = GetMetadataString(detection, "IdentityId");
+        float similarity = GetMetadataFloat(detection, "Similarity");
+        bool recognized = GetMetadataBool(detection, "Recognized");
+        bool unknown = string.IsNullOrWhiteSpace(identityId) || detection.Label.StartsWith("Unknown", StringComparison.OrdinalIgnoreCase);
+        component["label"] = !recognized ? "Palm" : unknown ? "Unknown" : detection.Label;
+        component["recognitionStatus"] = !recognized ? "NotAttempted" : unknown ? "Unknown" : "Matched";
+        component["recognition"] = new JsonObject
+        {
+            ["personId"] = unknown || !recognized ? null : identityId,
+            ["name"] = unknown || !recognized ? null : detection.Label,
+            ["personNumber"] = unknown || !recognized ? 0 : GetMetadataInt(detection, "PersonNumber"),
+            ["isUnknown"] = unknown,
+            ["similarity"] = recognized && !unknown ? similarity : null,
+            ["minimumSimilarity"] = GetMetadataFloat(detection, "PalmRecognitionThreshold"),
+            ["matchedSampleId"] = unknown || !recognized ? null : GetMetadataString(detection, "MatchedSampleId")
+        };
     }
 
     private static bool IsAccepted(AnalysisDetection detection)
@@ -940,11 +1005,17 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
 
         return detection.Confidence >= GetMetadataFloat(detection, "OverlayThreshold");
     }
+
     private static bool IsUnknown(AnalysisDetection? detection) => detection is null || detection.Label.StartsWith("Unknown", StringComparison.OrdinalIgnoreCase);
+
     private static string? GetMetadataString(AnalysisDetection? detection, string key) => detection?.Metadata?.TryGetValue(key, out object? value) == true ? value?.ToString() : null;
+
     private static bool GetMetadataBool(AnalysisDetection? detection, string key) => detection?.Metadata?.TryGetValue(key, out object? value) == true && value is bool flag && flag;
+
     private static float GetMetadataFloat(AnalysisDetection? detection, string key) => detection?.Metadata?.TryGetValue(key, out object? value) == true ? Convert.ToSingle(value, System.Globalization.CultureInfo.InvariantCulture) : 0;
+
     private static int GetMetadataInt(AnalysisDetection? detection, string key) => detection?.Metadata?.TryGetValue(key, out object? value) == true ? Convert.ToInt32(value, System.Globalization.CultureInfo.InvariantCulture) : 0;
+
     private static bool TryGetMetadataBytes(AnalysisDetection? detection, string key, out byte[]? bytes)
     {
         bytes = detection?.Metadata?.TryGetValue(key, out object? value) == true ? value as byte[] : null;
@@ -953,7 +1024,8 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
 
     private static JsonNode? GetMetadataNode(AnalysisDetection detection, string key)
     {
-        if (detection.Metadata?.TryGetValue(key, out object? value) != true || value is null) return null;
+        if (detection.Metadata?.TryGetValue(key, out object? value) != true || value is null)
+            return null;
         return JsonSerializer.SerializeToNode(value, ServiceJson.Options);
     }
 
@@ -991,6 +1063,7 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
             SourceFrameSequence = sourceFrameSequence;
             Timestamp = timestamp;
         }
+
         public AnalysisDetection Detection { get; }
         public Rectangle Bounds { get; }
         public Bitmap FullFrame { get; }
@@ -1014,12 +1087,14 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
             ProcessingSessionId = processingSessionId;
             Timestamp = components.Min(item => item.Timestamp);
         }
+
         public string CameraId { get; }
         public long EnqueuedAt { get; } = Stopwatch.GetTimestamp();
         public IReadOnlyList<PendingComponent> Components { get; }
         public string AssociationType { get; }
         public string ProcessingSessionId { get; }
         public DateTime Timestamp { get; }
+
         public void Dispose()
         {
             if (Components.Count > 0) Components[0].FullFrame.Dispose();
@@ -1031,48 +1106,47 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
         private readonly object _gate = new();
         private Bitmap? _frame;
         private long _sequence;
-        public LatestFrameSlot(Bitmap frame, long sequence) { _frame = frame; _sequence = sequence; }
+
+        public LatestFrameSlot(Bitmap frame, long sequence)
+        {
+            _frame = frame;
+            _sequence = sequence;
+        }
+
         public long Sequence { get { lock (_gate) return _sequence; } }
+
         public bool TryReplace(Bitmap frame, long sequence)
         {
             Bitmap? old;
             lock (_gate)
             {
                 if (_frame is null) return false;
-                old = _frame; _frame = frame; _sequence = sequence;
+                old = _frame;
+                _frame = frame;
+                _sequence = sequence;
             }
             old.Dispose();
             return true;
         }
+
         public Bitmap? TryClone(out long sequence)
         {
-            lock (_gate) { sequence = _sequence; return _frame is null ? null : new Bitmap(_frame); }
+            lock (_gate)
+            {
+                sequence = _sequence;
+                return _frame is null ? null : new Bitmap(_frame);
+            }
         }
+
         public void Dispose()
         {
             Bitmap? old;
-            lock (_gate) { old = _frame; _frame = null; }
+            lock (_gate)
+            {
+                old = _frame;
+                _frame = null;
+            }
             old?.Dispose();
         }
     }
-}
-
-public sealed record CameraStatusDto(
-    string Id,
-    string Name,
-    bool Enabled,
-    bool Running,
-    double Fps,
-    double InferenceMs,
-    long DroppedFrames,
-    int Width,
-    int Height,
-    string SourceState,
-    int ConfiguredRoiCount,
-    int ConfiguredTaskCount,
-    int ActivePipelineCount,
-    string ProcessingState,
-    bool CanLivePreview)
-{
-    public bool CanWhep => CanLivePreview && MediaMtxRuntime.IsPlatformSupported;
 }

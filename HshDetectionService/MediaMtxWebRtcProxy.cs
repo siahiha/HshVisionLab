@@ -19,7 +19,12 @@ public sealed class MediaMtxWebRtcProxy : IDisposable
 
     public MediaMtxWebRtcProxy(MediaMtxRuntime runtime) => _runtime = runtime;
 
-    public async Task HandleAsync(HttpContext context, string cameraId, string viewerId, ServiceSettingsStore settings, CancellationToken cancellationToken)
+    public async Task HandleAsync(
+        HttpContext context,
+        string cameraId,
+        string viewerId,
+        ServiceSettingsStore settings,
+        CancellationToken cancellationToken)
     {
         SetCors(context);
         if (HttpMethods.IsOptions(context.Request.Method))
@@ -107,7 +112,11 @@ public sealed class MediaMtxWebRtcProxy : IDisposable
         await _runtime.EnsurePathAsync(camera.Id, camera.SourceUrl, cancellationToken).ConfigureAwait(false);
         if (_sessions.TryRemove(key, out WhepSession? previous))
         {
-            try { await SendWithoutBodyAsync(HttpMethod.Delete, previous.Location, cancellationToken).ConfigureAwait(false); } catch { }
+            try
+            {
+                await SendWithoutBodyAsync(HttpMethod.Delete, previous.Location, cancellationToken).ConfigureAwait(false);
+            }
+            catch { }
             previous.Dispose();
         }
 
@@ -176,13 +185,17 @@ public sealed class MediaMtxWebRtcProxy : IDisposable
     private static async Task CopyResponseAsync(HttpContext context, HttpResponseMessage response, string? replacementLocation, CancellationToken cancellationToken)
     {
         context.Response.StatusCode = (int)response.StatusCode;
-        if (replacementLocation is not null) context.Response.Headers.Location = replacementLocation;
-        else if (response.Headers.Location is not null) context.Response.Headers.Location = response.Headers.Location.ToString();
-        if (response.Headers.TryGetValues("Link", out IEnumerable<string>? links)) context.Response.Headers.Link = string.Join(", ", links);
+        if (replacementLocation is not null)
+            context.Response.Headers.Location = replacementLocation;
+        else if (response.Headers.Location is not null)
+            context.Response.Headers.Location = response.Headers.Location.ToString();
+        if (response.Headers.TryGetValues("Link", out IEnumerable<string>? links))
+            context.Response.Headers.Link = string.Join(", ", links);
         if (response.Content.Headers.ContentType is MediaTypeHeaderValue contentType)
             context.Response.ContentType = contentType.ToString();
         byte[] body = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-        if (body.Length > 0) await context.Response.Body.WriteAsync(body, cancellationToken).ConfigureAwait(false);
+        if (body.Length > 0)
+            await context.Response.Body.WriteAsync(body, cancellationToken).ConfigureAwait(false);
     }
 
     private static Task WriteErrorAsync(HttpContext context, int statusCode, string message)
@@ -206,7 +219,9 @@ public sealed class MediaMtxWebRtcProxy : IDisposable
     private sealed class WhepSession : IDisposable
     {
         public WhepSession(Uri location) => Location = location;
+
         public Uri Location { get; }
+
         public void Dispose() { }
     }
 }

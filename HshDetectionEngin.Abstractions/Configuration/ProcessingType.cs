@@ -32,5 +32,6 @@ public readonly struct ProcessingType : IEquatable<ProcessingType>
     public override string ToString() => Value;
 
     public static bool operator ==(ProcessingType left, ProcessingType right) => left.Equals(right);
+
     public static bool operator !=(ProcessingType left, ProcessingType right) => !left.Equals(right);
 }

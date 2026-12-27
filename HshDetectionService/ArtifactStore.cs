@@ -12,10 +12,18 @@ public sealed class ArtifactStore
 
     public ArtifactStore(ServicePaths paths) => _paths = paths;
 
-    public EventArtifactDescriptor SaveBitmap(string eventId, string type, Bitmap bitmap, long sourceFrameSequence, DateTime retentionUntilUtc, DateTime occurredAtUtc, bool rejectedPlate = false)
+    public EventArtifactDescriptor SaveBitmap(
+        string eventId,
+        string type,
+        Bitmap bitmap,
+        long sourceFrameSequence,
+        DateTime retentionUntilUtc,
+        DateTime occurredAtUtc,
+        bool rejectedPlate = false)
     {
         ArgumentNullException.ThrowIfNull(bitmap);
-        if (!IsEventDirectoryName(eventId)) throw new ArgumentException("Invalid event directory name.", nameof(eventId));
+        if (!IsEventDirectoryName(eventId))
+            throw new ArgumentException("Invalid event directory name.", nameof(eventId));
         string artifactId = Guid.NewGuid().ToString("N");
         string root = rejectedPlate ? _paths.RejectedPlateArtifactDirectory : _paths.ArtifactDirectory;
         string directory = Path.Combine(root, LocalDay(occurredAtUtc), eventId);
@@ -77,7 +85,8 @@ public sealed class ArtifactStore
     {
         if (!IsEventDirectoryName(record.EventId))
         {
-            if (rejectedPlate) throw new InvalidDataException("Invalid rejected plate image directory name.");
+            if (rejectedPlate)
+                throw new InvalidDataException("Invalid rejected plate image directory name.");
             return;
         }
         // Prefer the stored day in case the service's time zone changed since capture.
@@ -114,7 +123,8 @@ public sealed class ArtifactStore
     {
         try
         {
-            if (dayDirectory is not null && (!Directory.Exists(dayDirectory) || IsLink(dayDirectory))) return;
+            if (dayDirectory is not null && (!Directory.Exists(dayDirectory) || IsLink(dayDirectory)))
+                return;
             if (Directory.Exists(directory)) Directory.Delete(directory, !IsLink(directory));
         }
         catch (IOException) { }
@@ -135,7 +145,8 @@ public sealed class ArtifactStore
                         if (Directory.GetLastWriteTimeUtc(eventDirectory) < utcNow.AddDays(-1))
                             TryDeleteDirectory(eventDirectory);
                     // This also tolerates a new event arriving in the meantime.
-                    if (!Directory.EnumerateFileSystemEntries(directory).Any()) Directory.Delete(directory);
+                    if (!Directory.EnumerateFileSystemEntries(directory).Any())
+                        Directory.Delete(directory);
                 }
                 else if (Directory.GetLastWriteTimeUtc(directory) < utcNow.AddDays(-1))
                     TryDeleteDirectory(directory);

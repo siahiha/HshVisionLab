@@ -45,11 +45,28 @@ public static class ParkingApi
         group.MapGet("/cameras/{id}/history", (string id, long? before, int? limit, DateTimeOffset? fromUtc, DateTimeOffset? untilUtc, ParkingHistoryStore history) =>
             fromUtc >= untilUtc ? Results.BadRequest(new { code = "invalid_date_range" }) :
             Results.Ok(history.Read(id, before, limit ?? 50, fromUtc, untilUtc)));
-        group.MapGet("/cameras/{id}/presence", (string id, long? offset, long? through, int? limit, DateTimeOffset? fromUtc, DateTimeOffset? untilUtc, string? spotId, [AsParameters] PresenceMergeQuery merge, ParkingHistoryStore history) =>
+        group.MapGet("/cameras/{id}/presence", (
+            string id,
+            long? offset,
+            long? through,
+            int? limit,
+            DateTimeOffset? fromUtc,
+            DateTimeOffset? untilUtc,
+            string? spotId,
+            [AsParameters] PresenceMergeQuery merge,
+            ParkingHistoryStore history) =>
             fromUtc >= untilUtc ? Results.BadRequest(new { code = "invalid_date_range" }) :
             !merge.IsValid ? Results.BadRequest(new { code = "invalid_presence_merge" }) :
             Results.Ok(history.ReadPresence(id, offset ?? 0, through, limit ?? 50, fromUtc, untilUtc, spotId, merge.Filter)));
-        group.MapGet("/cameras/{id}/presence/groups", (string id, long? offset, long? through, int? limit, DateTimeOffset? fromUtc, DateTimeOffset? untilUtc, [AsParameters] PresenceMergeQuery merge, ParkingHistoryStore history) =>
+        group.MapGet("/cameras/{id}/presence/groups", (
+            string id,
+            long? offset,
+            long? through,
+            int? limit,
+            DateTimeOffset? fromUtc,
+            DateTimeOffset? untilUtc,
+            [AsParameters] PresenceMergeQuery merge,
+            ParkingHistoryStore history) =>
             fromUtc >= untilUtc ? Results.BadRequest(new { code = "invalid_date_range" }) :
             !merge.IsValid ? Results.BadRequest(new { code = "invalid_presence_merge" }) :
             Results.Ok(history.ReadPresenceGroups(id, offset ?? 0, through, limit ?? 50, fromUtc, untilUtc, merge.Filter)));
@@ -68,14 +85,22 @@ public static class ParkingApi
         {
             var camera = store.Find(id);
             if (camera is null) return Results.NotFound(new { code = "camera_not_found" });
-            if (revision.HasValue && camera.Revision != revision) return Results.Conflict(new { code = "parking_conflict" });
+            if (revision.HasValue && camera.Revision != revision)
+                return Results.Conflict(new { code = "parking_conflict" });
             return Results.Ok(history.ReadInitialSample(camera));
         });
-        group.MapGet("/cameras/{id}/sample", (string id, long? revision, bool? includeImage, DateTimeOffset? knownCapture, ParkingStore store, ParkingMonitor monitor) =>
+        group.MapGet("/cameras/{id}/sample", (
+            string id,
+            long? revision,
+            bool? includeImage,
+            DateTimeOffset? knownCapture,
+            ParkingStore store,
+            ParkingMonitor monitor) =>
         {
             var camera = store.Find(id);
             if (camera is null) return Results.NotFound(new { code = "camera_not_found" });
-            if (revision.HasValue && camera.Revision != revision) return Results.Conflict(new { code = "parking_conflict" });
+            if (revision.HasValue && camera.Revision != revision)
+                return Results.Conflict(new { code = "parking_conflict" });
             var sample = monitor.GetSample(camera);
             return Results.Ok(includeImage == false || knownCapture.HasValue && knownCapture.Value.UtcDateTime == sample.CapturedAtUtc
                 ? sample with { Jpeg = null }
@@ -85,7 +110,8 @@ public static class ParkingApi
         {
             var camera = store.Find(id);
             if (camera is null) return Results.NotFound(new { code = "camera_not_found" });
-            if (revision.HasValue && camera.Revision != revision) return Results.Conflict(new { code = "parking_conflict" });
+            if (revision.HasValue && camera.Revision != revision)
+                return Results.Conflict(new { code = "parking_conflict" });
             return (IResult)new ParkingLiveStream(camera);
         });
         group.MapPost("/preview", async (ParkingCamera draft, ParkingStore store, ParkingMonitor monitor, CancellationToken ct) =>
@@ -103,7 +129,8 @@ public static class ParkingApi
         });
         group.MapPost("/discover", async (ParkingDiscoveryRequest request, ParkingStore store, HttpContext context, CancellationToken ct) =>
         {
-            if (request.Camera is null || request.Options is null) return Results.BadRequest(new { code = "invalid_discovery_options" });
+            if (request.Camera is null || request.Options is null)
+                return Results.BadRequest(new { code = "invalid_discovery_options" });
             request.Options.Validate();
             var spots = request.Camera.Spots ?? [];
             ParkingSpotDiscovery.ValidateSpots(spots);
@@ -116,7 +143,8 @@ public static class ParkingApi
         });
         group.MapPost("/discover/live", (ParkingDiscoveryRequest request, ParkingStore store) =>
         {
-            if (request.Camera is null || request.Options is null) return (IResult)Results.BadRequest(new { code = "invalid_discovery_options" });
+            if (request.Camera is null || request.Options is null)
+                return (IResult)Results.BadRequest(new { code = "invalid_discovery_options" });
             request.Options.Validate();
             var spots = request.Camera.Spots ?? [];
             ParkingSpotDiscovery.ValidateSpots(spots);
@@ -153,11 +181,26 @@ public static class ParkingApi
 
     private static object CameraResponse(ParkingCamera camera) => new
     {
-        camera.Id, camera.Name, camera.CameraCode, camera.Enabled, camera.ReconnectDelaySec,
-        camera.TargetType, camera.SourceKind, camera.SharedCameraId,
+        camera.Id,
+        camera.Name,
+        camera.CameraCode,
+        camera.Enabled,
+        camera.ReconnectDelaySec,
+        camera.TargetType,
+        camera.SourceKind,
+        camera.SharedCameraId,
         sourceUrl = camera.SourceKind == "usb" && CameraSourceAddress.IsUsb(camera.SourceUrl) ? camera.SourceUrl : null,
         hasSourceUrl = !string.IsNullOrEmpty(camera.SourceUrl),
-        camera.Transport, camera.Model, camera.InputSize, camera.Confidence, camera.IntervalSeconds, camera.ShowVehicleBoxes,
-        camera.OccupiedConfirmations, camera.EmptyConfirmations, camera.AmbiguityTimeoutSeconds, camera.Spots, camera.Revision
+        camera.Transport,
+        camera.Model,
+        camera.InputSize,
+        camera.Confidence,
+        camera.IntervalSeconds,
+        camera.ShowVehicleBoxes,
+        camera.OccupiedConfirmations,
+        camera.EmptyConfirmations,
+        camera.AmbiguityTimeoutSeconds,
+        camera.Spots,
+        camera.Revision
     };
 }

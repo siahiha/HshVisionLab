@@ -17,7 +17,8 @@ public sealed class DatabaseMaintenanceSettings
         IntervalDays = Math.Clamp(IntervalDays, 1, 30);
         MinimumFreeMb = Math.Clamp(MinimumFreeMb, 1, 102400);
         MinimumFreePercent = Math.Clamp(MinimumFreePercent, 1, 90);
-        if (!TimeOnly.TryParseExact(LocalTime, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)) LocalTime = "03:00";
+        if (!TimeOnly.TryParseExact(LocalTime, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+            LocalTime = "03:00";
     }
 
     // Calendar arithmetic keeps the selected wall-clock time across DST changes.
@@ -35,13 +36,27 @@ public sealed class DatabaseMaintenanceSettings
     }
 }
 
-public sealed record DatabaseFileStatus(string Id, string FileName, string State = "Pending",
-    long SizeBytes = 0, long WalBytes = 0, long FreeBytes = 0, long LogicalBytes = 0,
-    int AutoVacuum = 0, long? BeforeBytes = null, long ReclaimedBytes = 0, string? Error = null);
+public sealed record DatabaseFileStatus(
+    string Id,
+    string FileName,
+    string State = "Pending",
+    long SizeBytes = 0,
+    long WalBytes = 0,
+    long FreeBytes = 0,
+    long LogicalBytes = 0,
+    int AutoVacuum = 0,
+    long? BeforeBytes = null,
+    long ReclaimedBytes = 0,
+    string? Error = null);
 
-public sealed record DatabaseMaintenanceStatus(string State, DateTimeOffset? StartedAtUtc,
-    DateTimeOffset? FinishedAtUtc, DateTimeOffset? NextRunAtUtc, string? CurrentDatabase,
-    IReadOnlyList<DatabaseFileStatus> Databases, string? Error = null)
+public sealed record DatabaseMaintenanceStatus(
+    string State,
+    DateTimeOffset? StartedAtUtc,
+    DateTimeOffset? FinishedAtUtc,
+    DateTimeOffset? NextRunAtUtc,
+    string? CurrentDatabase,
+    IReadOnlyList<DatabaseFileStatus> Databases,
+    string? Error = null)
 {
     public bool IsRunning => State is "Running" or "Cancelling";
 }

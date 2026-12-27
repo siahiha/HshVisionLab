@@ -20,11 +20,18 @@ public sealed class WebRtcGateway : IDisposable
 
     public event Action<string>? ViewerDemandChanged;
 
-    public async Task<WebRtcOfferResult> AcceptOfferAsync(string cameraId, string sdp, CancellationToken cancellationToken,
-        int maxWidth = 1280, int maxHeight = 720, bool leased = false)
+    public async Task<WebRtcOfferResult> AcceptOfferAsync(
+        string cameraId,
+        string sdp,
+        CancellationToken cancellationToken,
+        int maxWidth = 1280,
+        int maxHeight = 720,
+        bool leased = false)
     {
-        if (string.IsNullOrWhiteSpace(cameraId)) throw new ArgumentException("Camera id is required.", nameof(cameraId));
-        if (string.IsNullOrWhiteSpace(sdp)) throw new ArgumentException("SDP offer is required.", nameof(sdp));
+        if (string.IsNullOrWhiteSpace(cameraId))
+            throw new ArgumentException("Camera id is required.", nameof(cameraId));
+        if (string.IsNullOrWhiteSpace(sdp))
+            throw new ArgumentException("SDP offer is required.", nameof(sdp));
         cancellationToken.ThrowIfCancellationRequested();
         string sessionId = Guid.NewGuid().ToString("N");
         (RTCPeerConnection peer, PeerSession session) = await CreateSessionAsync(sessionId, cameraId,
@@ -55,7 +62,11 @@ public sealed class WebRtcGateway : IDisposable
             };
             peer.addTrack(new MediaStreamTrack(new List<VideoFormat> { new(VideoCodecsEnum.VP8, 96, 90000) }, MediaStreamStatusEnum.SendOnly));
             NotifyDemandChanged(cameraId);
-            SetDescriptionResultEnum result = peer.setRemoteDescription(new RTCSessionDescriptionInit { type = RTCSdpType.offer, sdp = sdp });
+            SetDescriptionResultEnum result = peer.setRemoteDescription(new RTCSessionDescriptionInit
+            {
+                type = RTCSdpType.offer,
+                sdp = sdp
+            });
             if (result != SetDescriptionResultEnum.OK)
                 throw new InvalidOperationException($"WebRTC remote SDP was rejected: {result}.");
             RTCSessionDescriptionInit answer = peer.createAnswer(new RTCAnswerOptions());
@@ -244,7 +255,8 @@ public sealed class WebRtcGateway : IDisposable
             _disposed = true;
             sessions = _sessions.Values.ToArray();
             cameras = _cameras.Values.ToArray();
-            foreach (CameraVideoPump camera in cameras) _retiringCameras[camera.CameraId] = camera.Completion;
+            foreach (CameraVideoPump camera in cameras)
+                _retiringCameras[camera.CameraId] = camera.Completion;
             _sessions.Clear();
             _cameras.Clear();
         }
@@ -257,6 +269,7 @@ public sealed class WebRtcGateway : IDisposable
     private sealed class PeerSession : IVideoPeer, IDisposable
     {
         private sealed record Demand(Size Bounds);
+
         private readonly RTCPeerConnection _peer;
         private readonly VideoSessionLease _lease;
         private readonly Action<string> _close;
@@ -269,11 +282,22 @@ public sealed class WebRtcGateway : IDisposable
         private long _keyFrameSatisfied;
         private long _lastKeyFrameRequest;
 
-        public PeerSession(string id, string cameraId, RTCPeerConnection peer, CameraVideoPump camera,
-            Size bounds, bool leased, Action<string> close)
+        public PeerSession(
+            string id,
+            string cameraId,
+            RTCPeerConnection peer,
+            CameraVideoPump camera,
+            Size bounds,
+            bool leased,
+            Action<string> close)
         {
-            Id = id; CameraId = cameraId; _peer = peer; Camera = camera;
-            _demand = new Demand(bounds); _lease = new VideoSessionLease(leased); _close = close;
+            Id = id;
+            CameraId = cameraId;
+            _peer = peer;
+            Camera = camera;
+            _demand = new Demand(bounds);
+            _lease = new VideoSessionLease(leased);
+            _close = close;
         }
 
         public string Id { get; }
@@ -287,7 +311,11 @@ public sealed class WebRtcGateway : IDisposable
         public void MarkConnected()
         {
             if (Volatile.Read(ref _disposed) != 0) return;
-            if (_lease.IsExpired) { _close(Id); return; }
+            if (_lease.IsExpired)
+            {
+                _close(Id);
+                return;
+            }
             _lease.MarkConnected();
             Interlocked.Increment(ref _keyFrameRequested);
             Volatile.Write(ref _ready, 1);
@@ -323,7 +351,8 @@ public sealed class WebRtcGateway : IDisposable
             {
                 lock (_sendGate)
                 {
-                    if (!IsReady || !_peer.IsSecureContextReady() || NeedsKeyFrame && !frame.IsKeyFrame) return false;
+                    if (!IsReady || !_peer.IsSecureContextReady() || NeedsKeyFrame && !frame.IsKeyFrame)
+                        return false;
                     _timestamps ??= new RtpVideoTimestamp(_peer.VideoLocalTrack?.Timestamp ?? 0);
                     uint timestamp = _timestamps.GetTimestamp(receivedTimestamp);
                     long keyFrameRequest = Interlocked.Read(ref _keyFrameRequested);

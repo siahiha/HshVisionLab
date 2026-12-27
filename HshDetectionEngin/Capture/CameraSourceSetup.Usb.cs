@@ -94,7 +94,8 @@ public static partial class CameraSourceSetup
     [ComImport, Guid("55272A00-42CB-11CE-8135-00AA004BB851"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IPropertyBag
     {
-        [PreserveSig] int Read([MarshalAs(UnmanagedType.LPWStr)] string name,
+        [PreserveSig]
+        int Read([MarshalAs(UnmanagedType.LPWStr)] string name,
             [MarshalAs(UnmanagedType.Struct)] out object? value, IntPtr errorLog);
     }
 }

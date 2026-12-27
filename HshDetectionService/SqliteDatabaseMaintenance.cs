@@ -16,8 +16,11 @@ public static class SqliteDatabaseMaintenance
     {
         var db = new SqliteConnection(new SqliteConnectionStringBuilder
         {
-            DataSource = path, Mode = SqliteOpenMode.ReadWrite,
-            Cache = SqliteCacheMode.Private, Pooling = false, DefaultTimeout = 1
+            DataSource = path,
+            Mode = SqliteOpenMode.ReadWrite,
+            Cache = SqliteCacheMode.Private,
+            Pooling = false,
+            DefaultTimeout = 1
         }.ToString());
         try
         {
@@ -25,7 +28,11 @@ public static class SqliteDatabaseMaintenance
             Execute(db, "PRAGMA cache_size=-2048; PRAGMA temp_store=FILE; PRAGMA busy_timeout=100;");
             return db;
         }
-        catch { db.Dispose(); throw; }
+        catch
+        {
+            db.Dispose();
+            throw;
+        }
     }
 
     public static DatabaseFileStatus Inspect(string id, string path)
@@ -36,13 +43,24 @@ public static class SqliteDatabaseMaintenance
             using var db = Open(path);
             return Read(db, id, path) with { State = "Ready" };
         }
-        catch (SqliteException ex) { return new(id, Path.GetFileName(path), ex.SqliteErrorCode is 5 or 6 ? "Deferred" : "Failed", Error: ErrorCode(ex)); }
+        catch (SqliteException ex)
+        {
+            return new(id, Path.GetFileName(path), ex.SqliteErrorCode is 5 or 6 ? "Deferred" : "Failed", Error: ErrorCode(ex));
+        }
         catch (IOException) { return new(id, Path.GetFileName(path), "Failed", Error: "file_access"); }
-        catch (UnauthorizedAccessException) { return new(id, Path.GetFileName(path), "Failed", Error: "file_access"); }
+        catch (UnauthorizedAccessException)
+        {
+            return new(id, Path.GetFileName(path), "Failed", Error: "file_access");
+        }
     }
 
-    public static async Task<DatabaseFileStatus> Shrink(string id, string path, DatabaseMaintenanceSettings settings,
-        bool manual, Action<DatabaseFileStatus> report, CancellationToken token)
+    public static async Task<DatabaseFileStatus> Shrink(
+        string id,
+        string path,
+        DatabaseMaintenanceSettings settings,
+        bool manual,
+        Action<DatabaseFileStatus> report,
+        CancellationToken token)
     {
         var before = Inspect(id, path);
         if (before.State != "Ready") return before;
@@ -109,15 +127,23 @@ public static class SqliteDatabaseMaintenance
     {
         var read = Inspect(current.Id, path);
         if (read.State != "Ready") return current with { State = state };
-        return read with { State = state, BeforeBytes = current.BeforeBytes,
-            ReclaimedBytes = Math.Max(0, current.BeforeBytes!.Value - read.SizeBytes - read.WalBytes) };
+        return read with
+        {
+            State = state,
+            BeforeBytes = current.BeforeBytes,
+            ReclaimedBytes = Math.Max(0, current.BeforeBytes!.Value - read.SizeBytes - read.WalBytes)
+        };
     }
 
     private static DatabaseFileStatus Measure(SqliteConnection db, DatabaseFileStatus current, string path, string state)
     {
         var read = Read(db, current.Id, path);
-        return read with { State = state, BeforeBytes = current.BeforeBytes,
-            ReclaimedBytes = Math.Max(0, current.BeforeBytes!.Value - read.SizeBytes - read.WalBytes) };
+        return read with
+        {
+            State = state,
+            BeforeBytes = current.BeforeBytes,
+            ReclaimedBytes = Math.Max(0, current.BeforeBytes!.Value - read.SizeBytes - read.WalBytes)
+        };
     }
 
     private static DatabaseFileStatus Read(SqliteConnection db, string id, string path)
@@ -129,26 +155,34 @@ public static class SqliteDatabaseMaintenance
     }
 
     private static long FileSize(string path) => File.Exists(path) ? new FileInfo(path).Length : 0;
+
     private static long Scalar(SqliteConnection db, string pragma)
     {
         using var command = db.CreateCommand();
         command.CommandText = "PRAGMA " + pragma;
         return Convert.ToInt64(command.ExecuteScalar());
     }
+
     private static void Execute(SqliteConnection db, string sql)
     {
         using var command = db.CreateCommand();
         command.CommandText = sql;
         command.ExecuteNonQuery();
     }
+
     private static void Bounded(SqliteConnection db, string sql, CancellationToken token)
     {
         var timer = Stopwatch.StartNew();
         SQLitePCL.raw.sqlite3_progress_handler(db.Handle, 1000,
             _ => token.IsCancellationRequested || timer.Elapsed >= StatementBudget ? 1 : 0, null);
-        try { token.ThrowIfCancellationRequested(); Execute(db, sql); }
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            Execute(db, sql);
+        }
         finally { SQLitePCL.raw.sqlite3_progress_handler(db.Handle, 0, null, null); }
     }
+
     private static int Checkpoint(SqliteConnection db, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -157,9 +191,13 @@ public static class SqliteDatabaseMaintenance
         using var reader = command.ExecuteReader();
         return reader.Read() ? reader.GetInt32(0) : 1;
     }
+
     private static string ErrorCode(SqliteException ex) => ex.SqliteErrorCode switch
     {
-        5 or 6 => "database_busy", 9 => "time_budget", 13 => "disk_full",
-        11 or 26 => "database_invalid", _ => "database_error"
+        5 or 6 => "database_busy",
+        9 => "time_budget",
+        13 => "disk_full",
+        11 or 26 => "database_invalid",
+        _ => "database_error"
     };
 }

@@ -50,7 +50,8 @@ public static class LicenseRequestCodec
 
     public static LicenseRequest Decode(string code)
     {
-        if (string.IsNullOrWhiteSpace(code)) throw new InvalidDataException("Activation request is empty.");
+        if (string.IsNullOrWhiteSpace(code))
+            throw new InvalidDataException("Activation request is empty.");
         LicenseRequest request = JsonSerializer.Deserialize<LicenseRequest>(Convert.FromBase64String(code.Trim()))
             ?? throw new InvalidDataException("Activation request is invalid.");
         if (request.Version != 1 || string.IsNullOrWhiteSpace(request.MachineId))
@@ -65,10 +66,17 @@ public static class LicenseRequestCodec
 
 public sealed class LicenseValidationResult
 {
-    internal LicenseValidationResult(bool valid, string message, LicenseClaims? claims) { IsValid = valid; Message = message; Claims = claims; }
+    internal LicenseValidationResult(bool valid, string message, LicenseClaims? claims)
+    {
+        IsValid = valid;
+        Message = message;
+        Claims = claims;
+    }
+
     public bool IsValid { get; }
     public string Message { get; }
     public LicenseClaims? Claims { get; }
+
     public bool Allows(LicensedFeature feature) => IsValid && Claims is not null && Claims.Features.HasFlag(feature);
 }
 
@@ -134,12 +142,14 @@ vOTLlIrM+xIYMHp3RrnbNAVtJLME7PD5BjMV4GdGGNNdAgMBAAE=
             byte[] signature = Convert.FromBase64String(file.Signature);
             using var rsa = RSA.Create();
             rsa.ImportFromPem(PublicKeyPem);
-            if (!rsa.VerifyData(payload, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)) return new(false, "License signature is invalid.", null);
+            if (!rsa.VerifyData(payload, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))
+                return new(false, "License signature is invalid.", null);
             LicenseClaims claims = JsonSerializer.Deserialize<LicenseClaims>(payload) ?? throw new InvalidDataException("Invalid license claims.");
             DateTime now = DateTime.UtcNow;
             if (claims.NotBeforeUtc > now) return new(false, "License is not active yet.", claims);
             if (claims.ExpiresUtc < now) return new(false, "License has expired.", claims);
-            if (!string.Equals(claims.MachineId, MachineFingerprint.Current(), StringComparison.OrdinalIgnoreCase)) return new(false, "License is not valid for this machine.", claims);
+            if (!string.Equals(claims.MachineId, MachineFingerprint.Current(), StringComparison.OrdinalIgnoreCase))
+                return new(false, "License is not valid for this machine.", claims);
             return new(true, "License is valid.", claims);
         }
         catch (Exception ex) { return new(false, ex.Message, null); }
@@ -147,6 +157,7 @@ vOTLlIrM+xIYMHp3RrnbNAVtJLME7PD5BjMV4GdGGNNdAgMBAAE=
 
     public static void Require(LicenseValidationResult? license, LicensedFeature feature)
     {
-        if (license is null || !license.Allows(feature)) throw new UnauthorizedAccessException($"A valid {feature} license is required.");
+        if (license is null || !license.Allows(feature))
+            throw new UnauthorizedAccessException($"A valid {feature} license is required.");
     }
 }

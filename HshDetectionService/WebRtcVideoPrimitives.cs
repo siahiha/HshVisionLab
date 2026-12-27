@@ -6,6 +6,7 @@ namespace HshDetectionService;
 internal sealed record EncodedVideoFrame(int Width, int Height, byte[] Sample, bool IsKeyFrame)
 {
     private IReadOnlyList<byte[]>? _payloads;
+
     public IReadOnlyList<byte[]> GetRtpPayloads() => _payloads ??= Vp8RtpPacketizer.CreatePackets(Sample);
 }
 
@@ -20,6 +21,7 @@ internal interface IVideoPeer
     bool IsReady { get; }
     Size MaxFrameSize { get; }
     bool NeedsKeyFrame { get; }
+
     bool TrySend(EncodedVideoFrame frame, long sequence, long receivedTimestamp);
 }
 
@@ -57,6 +59,7 @@ internal sealed class VideoSessionLease
     }
 
     public void MarkConnected() => Volatile.Write(ref _connected, 1);
+
     public void Renew()
     {
         Interlocked.Exchange(ref _lastRenewedAt, _clock());

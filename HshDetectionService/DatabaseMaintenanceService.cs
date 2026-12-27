@@ -28,8 +28,12 @@ public sealed class DatabaseMaintenanceService : BackgroundService
                 var saved = JsonSerializer.Deserialize<SavedState>(File.ReadAllText(StatePath), ServiceJson.Options);
                 _lastScheduledAttempt = saved?.LastScheduledAttempt;
                 if (saved?.Status is { } status)
-                    _status = status.IsRunning ? status with { State = "Interrupted", CurrentDatabase = null,
-                        Databases = status.Databases.Select(db => db.State is "Running" or "Pending" ? db with { State = "Interrupted" } : db).ToArray() } : status;
+                    _status = status.IsRunning ? status with
+                    {
+                        State = "Interrupted",
+                        CurrentDatabase = null,
+                        Databases = status.Databases.Select(db => db.State is "Running" or "Pending" ? db with { State = "Interrupted" } : db).ToArray()
+                    } : status;
             }
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
@@ -43,7 +47,8 @@ public sealed class DatabaseMaintenanceService : BackgroundService
         get
         {
             var settings = _settings.Service.DatabaseMaintenance;
-            lock (_gate) return _status with { NextRunAtUtc = settings.NextRun(DateTimeOffset.UtcNow, _lastScheduledAttempt, TimeZoneInfo.Local) };
+            lock (_gate)
+                return _status with { NextRunAtUtc = settings.NextRun(DateTimeOffset.UtcNow, _lastScheduledAttempt, TimeZoneInfo.Local) };
         }
     }
 
@@ -52,12 +57,14 @@ public sealed class DatabaseMaintenanceService : BackgroundService
         var settings = _settings.Service.DatabaseMaintenance;
         lock (_gate)
         {
-            if (_stopping || _run is { IsCompleted: false } || (!settings.Events && !settings.Identity)) return false;
+            if (_stopping || _run is { IsCompleted: false } || (!settings.Events && !settings.Identity))
+                return false;
             _runCancellation?.Dispose();
             _runCancellation = new CancellationTokenSource();
             var files = SelectedFiles(settings).Select(file =>
                 (_status.Databases.FirstOrDefault(db => db.Id == file.Id) ?? new(file.Id, Path.GetFileName(file.Path)))
-                with { State = "Pending", BeforeBytes = null, ReclaimedBytes = 0, Error = null }).ToArray();
+                with
+                { State = "Pending", BeforeBytes = null, ReclaimedBytes = 0, Error = null }).ToArray();
             _status = new("Running", DateTimeOffset.UtcNow, null, null, null, files);
             if (!manual) _lastScheduledAttempt = _status.StartedAtUtc;
             var token = _runCancellation.Token;
@@ -114,16 +121,22 @@ public sealed class DatabaseMaintenanceService : BackgroundService
         }
         finally
         {
-            lock (_gate) _status = _status with { FinishedAtUtc = DateTimeOffset.UtcNow, CurrentDatabase = null,
-                Databases = _status.Databases.Select(db => db.State is "Running" or "Pending"
-                    ? db with { State = _status.State == "Cancelled" ? "Cancelled" : "Interrupted" } : db).ToArray() };
+            lock (_gate)
+                _status = _status with
+                {
+                    FinishedAtUtc = DateTimeOffset.UtcNow,
+                    CurrentDatabase = null,
+                    Databases = _status.Databases.Select(db => db.State is "Running" or "Pending"
+                        ? db with { State = _status.State == "Cancelled" ? "Cancelled" : "Interrupted" } : db).ToArray()
+                };
             SaveState();
         }
     }
 
     private void Update(DatabaseFileStatus file)
     {
-        lock (_gate) _status = _status with { Databases = _status.Databases.Select(db => db.Id == file.Id ? file : db).ToArray() };
+        lock (_gate)
+            _status = _status with { Databases = _status.Databases.Select(db => db.Id == file.Id ? file : db).ToArray() };
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -141,14 +154,23 @@ public sealed class DatabaseMaintenanceService : BackgroundService
                     lock (_gate)
                     {
                         if (!_status.IsRunning)
-                            _status = _status with { Databases = files.Select(file =>
+                            _status = _status with
+                            {
+                                Databases = files.Select(file =>
                             {
                                 var previous = _status.Databases.FirstOrDefault(db => db.Id == file.Id);
-                                return previous is null ? file : file with { State = previous.State, BeforeBytes = previous.BeforeBytes,
-                                    ReclaimedBytes = previous.ReclaimedBytes, Error = previous.Error };
-                            }).ToArray() };
+                                return previous is null ? file : file with
+                                {
+                                    State = previous.State,
+                                    BeforeBytes = previous.BeforeBytes,
+                                    ReclaimedBytes = previous.ReclaimedBytes,
+                                    Error = previous.Error
+                                };
+                            }).ToArray()
+                            };
                     }
-                    if (Status.NextRunAtUtc is { } next && next <= DateTimeOffset.UtcNow) Start(manual: false);
+                    if (Status.NextRunAtUtc is { } next && next <= DateTimeOffset.UtcNow)
+                        Start(manual: false);
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -179,7 +201,12 @@ public sealed class DatabaseMaintenanceService : BackgroundService
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
         Task? run;
-        lock (_gate) { _stopping = true; _runCancellation?.Cancel(); run = _run; }
+        lock (_gate)
+        {
+            _stopping = true;
+            _runCancellation?.Cancel();
+            run = _run;
+        }
         await base.StopAsync(cancellationToken);
         if (run is not null) await run.WaitAsync(cancellationToken);
     }

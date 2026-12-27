@@ -64,7 +64,8 @@ public static class PlateModelInspector
         // session from an HTTP request.
         foreach (string token in stem.Split('_', '-', StringSplitOptions.RemoveEmptyEntries))
         {
-            if (!int.TryParse(token, out int size) || size < 32 || size > 2048 || size % 32 != 0) continue;
+            if (!int.TryParse(token, out int size) || size < 32 || size > 2048 || size % 32 != 0)
+                continue;
             return [size];
         }
 

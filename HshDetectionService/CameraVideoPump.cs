@@ -63,6 +63,7 @@ internal sealed class CameraVideoPump : IDisposable
     }
 
     public void NotifyViewerReady() => UpdateDemand();
+
     public void UpdateDemand()
     {
         lock (_gate)
@@ -182,7 +183,11 @@ internal sealed class CameraVideoPump : IDisposable
                         }
                         catch (Exception error)
                         {
-                            lock (_gate) { _sendErrors++; _lastError = "SendFailed:" + error.GetType().Name; }
+                            lock (_gate)
+                            {
+                                _sendErrors++;
+                                _lastError = "SendFailed:" + error.GetType().Name;
+                            }
                         }
                     }
                 }

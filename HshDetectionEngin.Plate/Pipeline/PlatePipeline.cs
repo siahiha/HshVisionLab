@@ -8,6 +8,7 @@ namespace HshDetectionEngin.Plate;
 internal sealed class PlatePipeline : IProcessingPipeline
 {
     private sealed record CachedOcr(PlateOcrResult Result, long Timestamp);
+
     private sealed class TrackRead
     {
         public readonly Guid Key = Guid.NewGuid();
@@ -135,8 +136,13 @@ internal sealed class PlatePipeline : IProcessingPipeline
             if (_trackOnly)
             {
                 results.Add(new AnalysisDetection(AnalysisKind.Plate, "Tracking", item.Detection.Score, item.Bounds, item.TrackId,
-                    new Dictionary<string, object?> { ["Accepted"] = true, ["TrackPending"] = true, ["OverlayThreshold"] = _options.Confidence,
-                        ["PlateDetectorBounds"] = detectorBounds }));
+                    new Dictionary<string, object?>
+                    {
+                        ["Accepted"] = true,
+                        ["TrackPending"] = true,
+                        ["OverlayThreshold"] = _options.Confidence,
+                        ["PlateDetectorBounds"] = detectorBounds
+                    }));
                 continue;
             }
             List<PlateDetection> inside = [];
@@ -182,7 +188,9 @@ internal sealed class PlatePipeline : IProcessingPipeline
                 {
                     // Preserve the detector box for supplementary analysis even
                     // when the independent recognizer cannot read this crop.
-                    recognitionFailed = true; text = ""; recognitionConfidence = 0;
+                    recognitionFailed = true;
+                    text = "";
+                    recognitionConfidence = 0;
                 }
             }
 
@@ -268,7 +276,8 @@ internal sealed class PlatePipeline : IProcessingPipeline
                     ["OverlayThreshold"] = _options.Confidence,
                     ["HasCharacterDetails"] = characterDetails.Count > 0,
                     ["Characters"] = characterDetails
-                }) { PlateFollowUp = followUp });
+                })
+            { PlateFollowUp = followUp });
         }
         return new PipelineResult { Detections = results };
     }
@@ -295,8 +304,14 @@ internal sealed class PlatePipeline : IProcessingPipeline
         return all is { Count: 8 } && strong.Count < 8 ? result with { WeakEvidence = FromDetections(all) } : result;
     }
 
-    private PlateOcrResult ReviewRead(PlateOcrResult raw, int? trackId, bool cached, bool canDefer, bool latin,
-        out PlateReadFollowUp? followUp, out bool ready)
+    private PlateOcrResult ReviewRead(
+        PlateOcrResult raw,
+        int? trackId,
+        bool cached,
+        bool canDefer,
+        bool latin,
+        out PlateReadFollowUp? followUp,
+        out bool ready)
     {
         followUp = null;
         float threshold = _options.CharacterConfidence;
@@ -327,7 +342,8 @@ internal sealed class PlatePipeline : IProcessingPipeline
 
     private static Dictionary<string, object?>? CharacterBounds(float x, float y, float width, float height)
     {
-        if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(width) || !float.IsFinite(height)) return null;
+        if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(width) || !float.IsFinite(height))
+            return null;
         return new() { ["x"] = x, ["y"] = y, ["width"] = width, ["height"] = height };
     }
 
@@ -362,8 +378,13 @@ internal sealed class PlatePipeline : IProcessingPipeline
         float scaleY = bounds.Height / (float)prepared.Height;
         return _plateDetector.Detect(prepared)
             .Where(d => !PersianPlate.IsPlate(d.ClassId))
-            .Select(d => d with { X = bounds.X + d.X * scaleX, Y = bounds.Y + d.Y * scaleY,
-                Width = d.Width * scaleX, Height = d.Height * scaleY })
+            .Select(d => d with
+            {
+                X = bounds.X + d.X * scaleX,
+                Y = bounds.Y + d.Y * scaleY,
+                Width = d.Width * scaleX,
+                Height = d.Height * scaleY
+            })
             .ToList();
     }
 
@@ -387,12 +408,17 @@ internal sealed class PlatePipeline : IProcessingPipeline
     {
         var result = new List<PlateDetection>(detections.Count);
         foreach (PlateDetection detection in detections.OrderByDescending(x => x.Score))
-            if (!result.Any(other => other.ClassId == detection.ClassId && IoU(other, detection) >= .55f)) result.Add(detection);
+            if (!result.Any(other => other.ClassId == detection.ClassId && IoU(other, detection) >= .55f))
+                result.Add(detection);
         return result;
     }
 
     private static List<PlateDetection> GetCharactersInside(List<PlateDetection> chars, int x0, int y0, int x1, int y1) =>
-        chars.Where(c => { float x = c.X + c.Width / 2f, y = c.Y + c.Height / 2f; return x >= x0 && x <= x1 && y >= y0 && y <= y1; }).ToList();
+        chars.Where(c =>
+{
+    float x = c.X + c.Width / 2f, y = c.Y + c.Height / 2f;
+    return x >= x0 && x <= x1 && y >= y0 && y <= y1;
+}).ToList();
 
     internal static string BuildPlateText(List<PlateDetection> characters)
     {
@@ -410,7 +436,10 @@ internal sealed class PlatePipeline : IProcessingPipeline
         return union <= 0 ? 0 : intersection / union;
     }
 
-    private static void TryDelete(string path) { try { File.Delete(path); } catch { } }
+    private static void TryDelete(string path)
+    {
+        try { File.Delete(path); } catch { }
+    }
 
     public void Dispose()
     {

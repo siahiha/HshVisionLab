@@ -197,7 +197,7 @@ internal sealed class CameraPipelineCoordinator : IDisposable
                     foreach (var pipeline in created.Where(pipeline => pipeline is not null))
                     {
                         var binding = new PipelineBinding(pipeline, item, metadata)
-                            { MotionFailed = !motionValid, ColorFailed = !colorValid };
+                        { MotionFailed = !motionValid, ColorFailed = !colorValid };
                         if (colorValid && item.VehicleColor.Enabled && item.Kind == ProcessingType.Plate)
                             binding.ColorFailed = !ValidateSupplement(() => binding.VehicleColor.Prepare(item.VehicleColor), "Vehicle color model");
                         pipelines.Add(binding);
@@ -235,7 +235,10 @@ internal sealed class CameraPipelineCoordinator : IDisposable
     {
         lock (_gate)
             foreach (var binding in _graph.Pipelines.Values.SelectMany(g => g.Pipelines))
-            { binding.Motion.Reset(); binding.VehicleColor.Reset(); }
+            {
+                binding.Motion.Reset();
+                binding.VehicleColor.Reset();
+            }
     }
 
     public PipelineExecutionResult Run(Mat frame, IReadOnlyList<CameraRuntime.RuntimeRoi> rois)
@@ -473,14 +476,25 @@ internal sealed class CameraPipelineCoordinator : IDisposable
 
     private bool ValidateSupplement(Action validate, string name)
     {
-        try { validate(); return true; }
-        catch (Exception ex) { _reportStatus($"{name} disabled: {ex.Message}", true); return false; }
+        try
+        {
+            validate();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _reportStatus($"{name} disabled: {ex.Message}", true);
+            return false;
+        }
     }
 
     private IReadOnlyList<AnalysisDetection> ApplyMotion(PipelineBinding binding, IReadOnlyList<AnalysisDetection> detections, Size size, long generation)
     {
         if (binding.MotionFailed) return detections;
-        try { return binding.Motion.Apply(detections, binding.Settings.MotionDirection, size, DateTime.UtcNow, generation); }
+        try
+        {
+            return binding.Motion.Apply(detections, binding.Settings.MotionDirection, size, DateTime.UtcNow, generation);
+        }
         catch (Exception ex)
         {
             binding.MotionFailed = true;
@@ -494,7 +508,8 @@ internal sealed class CameraPipelineCoordinator : IDisposable
         AnalysisDetection Unavailable(AnalysisDetection detection)
         {
             if (!binding.Settings.VehicleColor.Enabled || detection.Kind != AnalysisKind.Plate ||
-                !float.IsFinite(detection.Confidence) || detection.Confidence < binding.Settings.GetOptions<PlateProcessingOptions>().Confidence) return detection;
+                !float.IsFinite(detection.Confidence) || detection.Confidence < binding.Settings.GetOptions<PlateProcessingOptions>().Confidence)
+                return detection;
             var metadata = detection.Metadata is null ? new Dictionary<string, object?>() : new Dictionary<string, object?>(detection.Metadata);
             metadata["VehicleColor"] = "Unknown";
             metadata["VehicleColorStatus"] = "Failed";
@@ -503,8 +518,11 @@ internal sealed class CameraPipelineCoordinator : IDisposable
         }
         if (binding.Settings.Kind != ProcessingType.Plate) return detections;
         if (binding.ColorFailed) return detections.Select(Unavailable).ToArray();
-        try { return binding.VehicleColor.Apply(frame, detections, binding.Settings.VehicleColor,
-            binding.Settings.GetOptions<PlateProcessingOptions>().Confidence, DateTime.UtcNow, generation); }
+        try
+        {
+            return binding.VehicleColor.Apply(frame, detections, binding.Settings.VehicleColor,
+                        binding.Settings.GetOptions<PlateProcessingOptions>().Confidence, DateTime.UtcNow, generation);
+        }
         catch (Exception ex)
         {
             binding.ColorFailed = true;

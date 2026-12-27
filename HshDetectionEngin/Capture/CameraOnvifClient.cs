@@ -8,6 +8,7 @@ using System.Xml.Linq;
 namespace HshDetectionEngin.Capture;
 
 public sealed record OnvifCameraDevice(string Id, string Name, string Host);
+
 public sealed record OnvifCameraProfile(string Name, string SourceUrl)
 {
     public override string ToString() => Name;
@@ -24,8 +25,11 @@ public sealed class CameraOnvifClient
     private static readonly XNamespace Addressing = "http://schemas.xmlsoap.org/ws/2004/08/addressing";
     private static readonly IPEndPoint Multicast = new(IPAddress.Parse("239.255.255.250"), 3702);
     private const int DeviceLimit = 128;
+
     internal sealed record Endpoint(Uri Uri, string Name, IPAddress Address);
+
     private sealed record CachedDevice(Endpoint Endpoint, DateTime ExpiresUtc);
+
     private readonly Dictionary<string, CachedDevice> _cache = new();
     private readonly SemaphoreSlim _discovery = new(1, 1);
     private readonly SemaphoreSlim _connections = new(3, 3);
@@ -148,7 +152,8 @@ public sealed class CameraOnvifClient
             using var bytes = new MemoryStream(datagram);
             var envelope = CameraOnvifSession.ReadXml(bytes).Root;
             XNamespace soap = CameraOnvifSession.Soap;
-            if ((string?)envelope?.Element(soap + "Header")?.Element(Addressing + "RelatesTo") != messageId) return;
+            if ((string?)envelope?.Element(soap + "Header")?.Element(Addressing + "RelatesTo") != messageId)
+                return;
             var reply = envelope.Element(soap + "Body")?.Element(Discovery + "ProbeMatches");
             if (reply == null) return;
             foreach (var match in reply.Elements(Discovery + "ProbeMatch").Take(DeviceLimit - matches.Count))

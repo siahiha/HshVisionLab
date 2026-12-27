@@ -174,6 +174,7 @@ using (var store = new EventStore(paths))
     Check(hydrated.Components.Count == 3 && hydrated.Artifacts.Count == 2, "Read must resolve original component/image references");
     Check(store.ReadAfter(0, 10).Last().DetectionIds.Count == 3, "Replay must hydrate references");
     Check(store.ReadLatest(10).First().Components.Count == 3, "Latest history must hydrate references");
+    await InvocationDispatchChecks.Run(Check, Path.Combine(root, "dispatch"), hydrated);
     Check(store.Get(face.Sequence.ToString())?.EventId == face.EventId, "Numeric reference lookup must resolve raw record");
     var output = ClientEventDelivery.Project(hydrated, new ClientSubscription { TriggerIds = [trigger.Id] }, [trigger]);
     Check(output.Components.Count == 1 && output.Components.ContainsKey("plate"), "Client A must receive only selected plate data");
@@ -275,11 +276,14 @@ using (var migrated = new EventStore(legacyPaths))
     Check(!ClientEventDelivery.IsNotification(migrated.Get("old")!), "Legacy records must not generate completion notifications");
     Check(migrated.Append(Observation("plate")).Sequence == 2, "Migration must preserve ID sequence");
 }
+CameraProcessingDefaultsChecks.Run(Check);
+DetectionComponentChecks.Run(Check);
 SupplementaryInlineChecks.Run(Check);
 SupplementaryQueueChecks.Run(Check);
 RepeatFlowChecks.Run(Check, Path.Combine(root, "repeat-checks"), now);
 await LiveArtifactChecks.Run(Check, Path.Combine(root, "live-artifacts"));
 await RejectedPlateStorageChecks.Run(Check, Path.Combine(root, "rejected-plate-storage"));
+IdentityReadChecks.Run(Check, Path.Combine(root, "identity-reads"));
 RecordKindReadChecks.Run(Check, Path.Combine(root, "record-kind-checks"), now);
 ScenarioPresentationChecks.Run(Check, Path.Combine(root, "presentation-checks"), now);
 ScenarioCooldownChecks.Run(Check, Path.Combine(root, "scenario-cooldown-checks"), now);

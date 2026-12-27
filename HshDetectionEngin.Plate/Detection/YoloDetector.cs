@@ -236,7 +236,11 @@ internal sealed class YoloDetector : IDisposable
         using (var outputs = _session.Run(_runOptions, _inputs!, _outputNames))
         {
             OrtValue first = null!;
-            foreach (var ov in outputs) { first = ov; break; }   // single output model
+            foreach (var ov in outputs)
+            {
+                first = ov;
+                break;
+            }   // single output model
             var span = first.GetTensorDataAsSpan<float>();
             ExtractCandidates(span);
         }
@@ -264,7 +268,11 @@ internal sealed class YoloDetector : IDisposable
             for (int k = 0; k < numClasses; k++)
             {
                 float s = output[i + (4 + k) * stride];
-                if (s > best) { best = s; bestCls = k; }
+                if (s > best)
+                {
+                    best = s;
+                    bestCls = k;
+                }
             }
             if (bestCls < 0) continue;
             int classId = _opt.ForcedClassId ?? (bestCls < _classIds.Length ? _classIds[bestCls] : bestCls);

@@ -11,6 +11,7 @@ internal sealed class ParkingDiscoveryStream(ParkingCamera camera, ParkingDiscov
 {
     private const string Boundary = "parking-discovery";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
     private sealed class ProgressSink(Action<ParkingDiscoveryUpdate> publish) : IProgress<ParkingDiscoveryUpdate>
     {
         public void Report(ParkingDiscoveryUpdate value) => publish(value);
@@ -33,10 +34,22 @@ internal sealed class ParkingDiscoveryStream(ParkingCamera camera, ParkingDiscov
         using var wake = new SemaphoreSlim(0, 1);
         ParkingDiscoveryUpdate? pendingUpdate = null;
         ParkingLiveFrame? pendingFrame = null;
-        void Wake() { if (wake.CurrentCount == 0) try { wake.Release(); } catch (SemaphoreFullException) { } }
-        var progress = new ProgressSink(update => { Interlocked.Exchange(ref pendingUpdate, update); Wake(); });
+        void Wake()
+        {
+            if (wake.CurrentCount == 0)
+                try { wake.Release(); } catch (SemaphoreFullException) { }
+        }
+        var progress = new ProgressSink(update =>
+{
+    Interlocked.Exchange(ref pendingUpdate, update);
+    Wake();
+});
         Task<ParkingDiscoveryResult> scan = run(request.Token, progress,
-            frame => { Interlocked.Exchange(ref pendingFrame, frame); Wake(); });
+            frame =>
+{
+    Interlocked.Exchange(ref pendingFrame, frame);
+    Wake();
+});
         async Task SignalCompletion() { try { await scan; } catch { } finally { Wake(); } }
         Task completion = SignalCompletion();
         ParkingDiscoveryResult? lastPreview = null;
@@ -73,7 +86,8 @@ internal sealed class ParkingDiscoveryStream(ParkingCamera camera, ParkingDiscov
                     var preview = update.Preview;
                     if (ReferenceEquals(preview, lastPreview)) preview = null;
                     else lastPreview = preview;
-                    if (preview?.Sample is { } sample) preview = preview with { Sample = sample with { Jpeg = null } };
+                    if (preview?.Sample is { } sample)
+                        preview = preview with { Sample = sample with { Jpeg = null } };
                     await WriteJson(new { type = "progress", update = update with { Preview = preview } });
                 }
                 var frame = Interlocked.Exchange(ref pendingFrame, null);

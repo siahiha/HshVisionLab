@@ -6,13 +6,17 @@ internal sealed class PlateCompletionRecognizer(RecognitionDefinition definition
 {
     private readonly IPlateTextRecognizer _ocr = ocr;
     private readonly RecognitionDefinition _definition = definition;
+
     public PlateCompletionRecognizer(RecognitionDefinition definition) : this(definition, LoadRecognizer(definition)) { }
 
     private static IPlateTextRecognizer LoadRecognizer(RecognitionDefinition definition)
     {
         string path = PlateModelPaths.Find(definition.ModelFile) ?? throw new FileNotFoundException("OCR model not found.", definition.ModelFile);
         string temporary = SecureModelLoader.Materialize(path);
-        try { return PlateOcrRecognizerFactory.Create(temporary, path, definition.Threads, definition.Confidence, definition.SupplementaryOcr); }
+        try
+        {
+            return PlateOcrRecognizerFactory.Create(temporary, path, definition.Threads, definition.Confidence, definition.SupplementaryOcr);
+        }
         finally { try { File.Delete(temporary); } catch { } }
     }
 
@@ -72,11 +76,15 @@ internal sealed class PlateCompletionRecognizer(RecognitionDefinition definition
         metadata["HasCharacterDetails"] = result.Characters.Count > 0;
         metadata["Characters"] = result.Characters.Select((c, i) => new Dictionary<string, object?>
         {
-            ["index"] = i, ["symbol"] = c.Symbol, ["confidence"] = float.IsFinite(c.Confidence) ? c.Confidence : 0f, ["classId"] = null,
+            ["index"] = i,
+            ["symbol"] = c.Symbol,
+            ["confidence"] = float.IsFinite(c.Confidence) ? c.Confidence : 0f,
+            ["classId"] = null,
             ["bounds"] = c.Bounds is System.Drawing.RectangleF b ? new Dictionary<string, object?>
             { ["x"] = detection.Bounds.X + b.X, ["y"] = detection.Bounds.Y + b.Y, ["width"] = b.Width, ["height"] = b.Height } : null
         }).ToList();
         return detection with { Label = rejection is null ? result.Text : "Unknown", Metadata = metadata };
     }
+
     public void Dispose() => _ocr.Dispose();
 }

@@ -34,6 +34,7 @@ public sealed class ParkingSampler : IDisposable
             }
             return displayed;
         }
+
         public byte[]? LastFingerprint;
         public long SourceSession, SourceSequence;
     }
@@ -43,13 +44,17 @@ public sealed class ParkingSampler : IDisposable
     {
         public bool FreshAtCapture { get; init; }
     }
+
     private sealed class SharedRead(Task<Observation?> task)
     {
         public Task<Observation?> Task { get; } = task;
         public int Readers;
     }
+
     private sealed record Confirmation(ParkingSpot Spot, string State, DateTime FirstObserved, ParkingBox? Box);
+
     private sealed record Input(ParkingSource Source, string Model, int InputSize, float Confidence, string TargetType);
+
     private readonly Func<IReadOnlyList<ParkingCamera>> _getCameras;
     private readonly ParkingFrameHub _frames;
     private readonly Func<bool> _canProcess;
@@ -67,18 +72,23 @@ public sealed class ParkingSampler : IDisposable
     private int _previewActive;
     private int _disposed;
 
-    public ParkingSampler(Func<IReadOnlyList<ParkingCamera>> getCameras,
-        Func<string, CameraRuntime?> findSharedCamera, Func<bool> canProcess,
+    public ParkingSampler(
+        Func<IReadOnlyList<ParkingCamera>> getCameras,
+        Func<string, CameraRuntime?> findSharedCamera,
+        Func<bool> canProcess,
         Action<ParkingHistoryObservation>? recordHistory = null,
         Func<ParkingCamera, IReadOnlyDictionary<string, ParkingSpotState>>? readCheckpoints = null,
         Func<string, string, CameraRuntime?>? findRunningCamera = null)
         : this(getCameras, findSharedCamera, canProcess, recordHistory, readCheckpoints, findRunningCamera, null) { }
 
-    internal ParkingSampler(Func<IReadOnlyList<ParkingCamera>> getCameras,
-        Func<string, CameraRuntime?> findSharedCamera, Func<bool> canProcess,
+    internal ParkingSampler(
+        Func<IReadOnlyList<ParkingCamera>> getCameras,
+        Func<string, CameraRuntime?> findSharedCamera,
+        Func<bool> canProcess,
         Action<ParkingHistoryObservation>? recordHistory,
         Func<ParkingCamera, IReadOnlyDictionary<string, ParkingSpotState>>? readCheckpoints,
-        Func<string, string, CameraRuntime?>? findRunningCamera, Func<IFrameSource>? createDecoder)
+        Func<string, string, CameraRuntime?>? findRunningCamera,
+        Func<IFrameSource>? createDecoder)
     {
         _getCameras = getCameras;
         _canProcess = canProcess;
@@ -161,9 +171,13 @@ public sealed class ParkingSampler : IDisposable
         finally { Volatile.Write(ref _previewActive, 0); }
     }
 
-    public async Task<ParkingDiscoveryResult> DiscoverSpotsAsync(ParkingCamera camera, ParkingDiscoveryOptions options,
-        CancellationToken cancellationToken, IProgress<int>? progress = null,
-        IProgress<ParkingDiscoveryUpdate>? updates = null, Action<ParkingLiveFrame>? liveFrame = null)
+    public async Task<ParkingDiscoveryResult> DiscoverSpotsAsync(
+        ParkingCamera camera,
+        ParkingDiscoveryOptions options,
+        CancellationToken cancellationToken,
+        IProgress<int>? progress = null,
+        IProgress<ParkingDiscoveryUpdate>? updates = null,
+        Action<ParkingLiveFrame>? liveFrame = null)
     {
         options.Validate();
         ParkingSpotDiscovery.ValidateSpots(camera.Spots);
@@ -184,7 +198,11 @@ public sealed class ParkingSampler : IDisposable
                 int elapsed = started == 0 ? 0 : (int)Math.Clamp(Environment.TickCount64 - started, 0, duration);
                 updates?.Report(new(elapsed, duration, Volatile.Read(ref samples), started == 0 ? "connecting" : elapsed < duration ? "checking" : "finishing", Volatile.Read(ref preview)));
                 int step = started == 0 ? 0 : Math.Min(options.DurationSeconds, elapsed / 1000 + 1);
-                if (step > legacyProgress) { legacyProgress = step; progress?.Report(step); }
+                if (step > legacyProgress)
+                {
+                    legacyProgress = step;
+                    progress?.Report(step);
+                }
             }
             async Task WatchAsync()
             {
@@ -210,7 +228,10 @@ public sealed class ParkingSampler : IDisposable
             try
             {
                 if (!_canProcess()) throw new ParkingSettingsException("parking_unavailable");
-                try { await firstFrame.Task.WaitAsync(TimeSpan.FromSeconds(12), request.Token).ConfigureAwait(false); }
+                try
+                {
+                    await firstFrame.Task.WaitAsync(TimeSpan.FromSeconds(12), request.Token).ConfigureAwait(false);
+                }
                 catch (TimeoutException) { throw new ParkingSettingsException("parking_unavailable"); }
                 Interlocked.Exchange(ref start, Environment.TickCount64);
                 long next = start;
@@ -218,7 +239,8 @@ public sealed class ParkingSampler : IDisposable
                 {
                     request.Token.ThrowIfCancellationRequested();
                     long delay = next - Environment.TickCount64;
-                    if (delay > 0) await Task.Delay(TimeSpan.FromMilliseconds(delay), request.Token).ConfigureAwait(false);
+                    if (delay > 0)
+                        await Task.Delay(TimeSpan.FromMilliseconds(delay), request.Token).ConfigureAwait(false);
                     if (Environment.TickCount64 >= start + duration) break;
                     long begun = Environment.TickCount64;
                     await WithObservationAsync(camera, observation =>
@@ -272,7 +294,10 @@ public sealed class ParkingSampler : IDisposable
             catch (Exception) { return null; }
             finally { Volatile.Write(ref _previewActive, 0); }
         }
-        try { return await GetImageAsync().WaitAsync(TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false); }
+        try
+        {
+            return await GetImageAsync().WaitAsync(TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+        }
         catch (TimeoutException) { return null; }
     }
 
@@ -357,7 +382,11 @@ public sealed class ParkingSampler : IDisposable
                 int delay = 1000;
                 while (true)
                 {
-                    try { _recordHistory!(change); break; }
+                    try
+                    {
+                        _recordHistory!(change);
+                        break;
+                    }
                     catch (Exception ex) when (ex is not OutOfMemoryException)
                     {
                         System.Diagnostics.Trace.TraceError("Parking history write failed ({0}). Retrying.", ex.GetType().Name);
@@ -379,7 +408,8 @@ public sealed class ParkingSampler : IDisposable
             (confirmations ??= []).Add(new(spot, value, first, box));
         lock (_stateGate)
         {
-            if (!_states.TryGetValue(camera.Id, out CameraState? current) || !ReferenceEquals(state, current)) return null;
+            if (!_states.TryGetValue(camera.Id, out CameraState? current) || !ReferenceEquals(state, current))
+                return null;
             // A slow check starts one fresh cycle when its worker is available;
             // it never queues missed cycles or adds a further interval of idle time.
             long interval = IntervalMs(camera);
@@ -428,12 +458,20 @@ public sealed class ParkingSampler : IDisposable
     }
 
     private static long IntervalMs(ParkingCamera camera) => Math.Max(1L, camera.IntervalSeconds) * 1000;
+
     internal static long NextSampleDue(long startedAt, long completedAt, long intervalMs) =>
         Math.Max(startedAt + intervalMs, completedAt);
-    internal static bool IsRepeatedObservation(long session, long sequence, long previousSession, long previousSequence,
-        byte[]? fingerprint, byte[]? previousFingerprint) => session != 0
+
+    internal static bool IsRepeatedObservation(
+        long session,
+        long sequence,
+        long previousSession,
+        long previousSequence,
+        byte[]? fingerprint,
+        byte[]? previousFingerprint) => session != 0
             ? session == previousSession && sequence <= previousSequence
             : previousFingerprint is not null && fingerprint.AsSpan().SequenceEqual(previousFingerprint);
+
     internal static long ResultLifetimeMs(long intervalMs, long observedCycleMs, TimeSpan imageAge)
     {
         // A scheduled cycle includes waiting for a worker, acquiring a frame and running its model.
@@ -520,7 +558,7 @@ public sealed class ParkingSampler : IDisposable
         return new(new(captured, captured, "ok", boxes, [], jpeg) { FrameId = sequence },
             raw.Session == 0 ? Fingerprint(frame) : null, raw.Session, raw.Sequence,
             _recordHistory is not null && boxes.Count > 0 ? new Mat(frame, new Rectangle(Point.Empty, frame.Size)) : null)
-            { FreshAtCapture = freshAtCapture };
+        { FreshAtCapture = freshAtCapture };
     }
 
     internal static byte[]? CropVehicle(Mat frame, ParkingBox box)

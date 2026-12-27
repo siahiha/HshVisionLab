@@ -19,7 +19,11 @@ public sealed class ServiceWorker : BackgroundService
             await Task.Delay(Timeout.InfiniteTimeSpan, stoppingToken);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
-        catch (Exception ex) { _logger.LogCritical(ex, "Detection service worker stopped because startup failed."); throw; }
+        catch (Exception ex)
+        {
+            _logger.LogCritical(ex, "Detection service worker stopped because startup failed.");
+            throw;
+        }
     }
 
     public override async Task StopAsync(CancellationToken cancellationToken)

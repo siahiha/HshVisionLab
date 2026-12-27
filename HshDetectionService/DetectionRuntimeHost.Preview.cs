@@ -24,7 +24,8 @@ public sealed partial class DetectionRuntimeHost
 
     private void UpdatePreviewDemand(string cameraId)
     {
-        if (_shutdown.IsCancellationRequested || !TryGetCamera(cameraId, out Camera? camera) || camera is null) return;
+        if (_shutdown.IsCancellationRequested || !TryGetCamera(cameraId, out Camera? camera) || camera is null)
+            return;
         Size? streamSize = _webrtc.GetPreviewDemand(cameraId);
         bool snapshot = HasSnapshotDemand(cameraId);
         Size size = snapshot ? new Size(1280, 720) : streamSize ?? Size.Empty;
@@ -45,7 +46,8 @@ public sealed partial class DetectionRuntimeHost
                 if (until <= now)
                     ((ICollection<KeyValuePair<string, long>>)_snapshotDemandUntil).Remove(new(id, until));
             foreach (string id in _latestFrames.Keys)
-                if (!HasSnapshotDemand(id) && _latestFrames.TryRemove(id, out LatestFrameSlot? slot)) slot.Dispose();
+                if (!HasSnapshotDemand(id) && _latestFrames.TryRemove(id, out LatestFrameSlot? slot))
+                    slot.Dispose();
         }
         catch (Exception ex)
         {
@@ -85,7 +87,8 @@ public sealed partial class DetectionRuntimeHost
         {
             Bitmap? frame = GetLatestFrame(cameraId);
             if (frame is not null) return frame;
-            if (!TryGetCamera(cameraId, out Camera? camera) || camera is null || !camera.IsRunning) return null;
+            if (!TryGetCamera(cameraId, out Camera? camera) || camera is null || !camera.IsRunning)
+                return null;
             await Task.Delay(25, cancellationToken);
         }
         while (Stopwatch.GetElapsedTime(started).TotalMilliseconds < 750);

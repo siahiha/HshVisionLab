@@ -8,14 +8,18 @@ namespace HshDetectionEngin;
 public static class ParkingSpotDiscovery
 {
     public const int MaximumBoxes = 64;
+
     private sealed class Track(int frames)
     {
         public ParkingBox?[] Boxes { get; } = new ParkingBox?[frames];
         public ParkingBox Median => Representative(Boxes.OfType<ParkingBox>().ToArray());
         public int Count => Boxes.Count(b => b is not null);
     }
+
     private readonly record struct Point(double X, double Y);
+
     private sealed record Candidate(Point Point, ulong Coverage, double Quality);
+
     private sealed record Proposal(Track Track, ParkingSpot Spot, int ExistingIndex);
 
     public static void ValidateSpots(IReadOnlyList<ParkingSpot> spots)
@@ -35,29 +39,34 @@ public static class ParkingSpotDiscovery
         }
     }
 
-    public static ParkingDiscoveryResult Analyze(IReadOnlyList<ParkingSpot> existing,
-        IReadOnlyList<IReadOnlyList<ParkingBox>> observations, ParkingDiscoveryOptions options,
+    public static ParkingDiscoveryResult Analyze(
+        IReadOnlyList<ParkingSpot> existing,
+        IReadOnlyList<IReadOnlyList<ParkingBox>> observations,
+        ParkingDiscoveryOptions options,
         CancellationToken token = default)
     {
         options.Validate();
         ValidateSpots(existing);
-        if (observations.Count is < 3 or > 30) throw new ParkingSettingsException("parking_insufficient_samples");
-        if (observations.Any(frame => frame.Count > MaximumBoxes)) throw new ParkingSettingsException("discovery_capacity");
-        var tracks = BuildTracks(observations, token);
-        int required = Math.Max(3, (int)Math.Ceiling(observations.Count * .7));
-        var stable = tracks.Where(t => t.Count >= required && Stationary(t)).OrderBy(t => t.Median.Y)
-            .ThenBy(t => t.Median.X).ToArray();
+        if (observations.Count is < 3 or > 30)
+            throw new ParkingSettingsException("parking_insufficient_samples");
+        if (observations.Any(frame => frame.Count > MaximumBoxes))
+            throw new ParkingSettingsException("discovery_capacity");
+
+        var stable = FindStableTracks(observations, token);
         var proposals = new List<Proposal>();
         var used = new HashSet<int>();
         var names = existing.Select(s => s.Name.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
         long number = options.StartNumber;
         int review = 0;
         var reviewBoxes = new List<ParkingBox>();
-        // Establish ownership before optimizing any coordinates. Mutual, unambiguous matches
-        // prevent one old point from being used by two overlapping detections.
-        var matcher = new ParkingOccupancy.BoxMatcher(existing);
-        var claims = stable.Select(t => Ownership(t, existing, matcher)
-            .OrderByDescending(c => c.Score).ThenBy(c => c.Index).ToArray()).ToArray();
+
+        void MarkForReview(Track track)
+        {
+            review++;
+            reviewBoxes.Add(track.Median);
+        }
+
+        var claims = BuildOwnershipClaims(stable, existing);
         for (int i = 0; i < stable.Length; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -68,26 +77,37 @@ public static class ParkingSpotDiscovery
             {
                 var best = owners[0];
                 bool tied = owners.Length > 1 && best.Score - owners[1].Score < .2;
-                bool contested = claims.Where((_, j) => j != i).Any(other => other.Any(c => c.Index == best.Index && c.Score >= best.Score - .2));
-                if (tied || contested || used.Contains(best.Index)) { review++; reviewBoxes.Add(track.Median); continue; }
+                bool contested = claims.Where((_, j) => j != i)
+                    .Any(other => other.Any(c => c.Index == best.Index && c.Score >= best.Score - .2));
+                if (tied || contested || used.Contains(best.Index))
+                {
+                    MarkForReview(track);
+                    continue;
+                }
                 index = best.Index;
                 used.Add(index);
             }
-            else if (existing.Any(s => track.Boxes.OfType<ParkingBox>().Any(b => Contains(b, new(s.X, s.Y)) ||
-                (s.SupportPoints?.Count(p => Interior(b, new(p.X, p.Y))) ?? 0) >= 2)))
+            else if (OverlapsExistingSpot(track, existing))
             {
                 // Weak evidence of an existing place is a reason to review, never to duplicate it.
-                review++;
-                reviewBoxes.Add(track.Median);
+                MarkForReview(track);
                 continue;
             }
+
             ParkingSpot? old = index >= 0 ? existing[index] : null;
             var optimized = Optimize(track, stable, old, token);
-            if (optimized is null) { review++; reviewBoxes.Add(track.Median); continue; }
+            if (optimized is null)
+            {
+                MarkForReview(track);
+                continue;
+            }
             if (old is null)
             {
                 string name;
-                do { name = options.Label.Trim() + (number++).ToString(CultureInfo.InvariantCulture); } while (names.Contains(name));
+                do
+                {
+                    name = options.Label.Trim() + (number++).ToString(CultureInfo.InvariantCulture);
+                } while (names.Contains(name));
                 names.Add(name);
                 optimized = optimized with { Name = name };
             }
@@ -106,37 +126,82 @@ public static class ParkingSpotDiscovery
             {
                 token.ThrowIfCancellationRequested();
                 var proposal = proposals[i];
-                int clear = 0;
-                for (int frame = 0; frame < observations.Count; frame++)
-                {
-                    if (proposal.Track.Boxes[frame] is not { } box) continue;
-                    var states = new ParkingOccupancy(1, 1).Observe(layout, [box]);
-                    if (states.Count(s => s.State == "occupied") == 1 &&
-                        states.Any(s => s.Id == proposal.Spot.Id && s.State == "occupied") &&
-                        replay[frame].Any(s => s.Id == proposal.Spot.Id && s.State == "occupied")) clear++;
-                }
+                int clear = CountClearObservations(proposal, layout, replay, observations);
                 if (clear < Math.Ceiling(proposal.Track.Count * .9))
                 {
                     proposals.RemoveAt(i);
-                    review++;
-                    reviewBoxes.Add(proposal.Track.Median);
+                    MarkForReview(proposal.Track);
                     removed = true;
                 }
             }
         } while (removed);
-        // Allocate names only to accepted new places (no gaps caused by rejected proposals).
-        names = existing.Select(s => s.Name.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        number = options.StartNumber;
-        for (int i = 0; i < proposals.Count; i++)
-            if (proposals[i].ExistingIndex < 0)
-            {
-                string name;
-                do { name = options.Label.Trim() + (number++).ToString(CultureInfo.InvariantCulture); } while (!names.Add(name));
-                proposals[i] = proposals[i] with { Spot = proposals[i].Spot with { Name = name } };
-            }
+
+        AssignAcceptedNames(existing, proposals, options);
         int added = proposals.Count(p => p.ExistingIndex < 0);
         int updated = proposals.Count(p => p.ExistingIndex >= 0 && !Same(existing[p.ExistingIndex], p.Spot));
         return new(Layout(existing, proposals), added, updated, review, observations.Count, null) { ReviewBoxes = reviewBoxes.ToArray() };
+    }
+
+    private static Track[] FindStableTracks(IReadOnlyList<IReadOnlyList<ParkingBox>> observations, CancellationToken token)
+    {
+        var tracks = BuildTracks(observations, token);
+        int required = Math.Max(3, (int)Math.Ceiling(observations.Count * .7));
+        return tracks.Where(t => t.Count >= required && Stationary(t)).OrderBy(t => t.Median.Y)
+            .ThenBy(t => t.Median.X).ToArray();
+    }
+
+    private static (int Index, double Score)[][] BuildOwnershipClaims(Track[] stable, IReadOnlyList<ParkingSpot> existing)
+    {
+        // Establish ownership before optimizing any coordinates. Mutual, unambiguous matches
+        // prevent one old point from being used by two overlapping detections.
+        var matcher = new ParkingOccupancy.BoxMatcher(existing);
+        return stable.Select(t => Ownership(t, existing, matcher)
+            .OrderByDescending(c => c.Score).ThenBy(c => c.Index).ToArray()).ToArray();
+    }
+
+    private static bool OverlapsExistingSpot(Track track, IReadOnlyList<ParkingSpot> existing) =>
+        existing.Any(s => track.Boxes.OfType<ParkingBox>().Any(b => Contains(b, new(s.X, s.Y)) ||
+            (s.SupportPoints?.Count(p => Interior(b, new(p.X, p.Y))) ?? 0) >= 2));
+
+    private static int CountClearObservations(
+        Proposal proposal,
+        ParkingSpot[] layout,
+        IReadOnlyList<ParkingSpotState>[] replay,
+        IReadOnlyList<IReadOnlyList<ParkingBox>> observations)
+    {
+        int clear = 0;
+        for (int frame = 0; frame < observations.Count; frame++)
+        {
+            if (proposal.Track.Boxes[frame] is not { } box) continue;
+            var states = new ParkingOccupancy(1, 1).Observe(layout, [box]);
+            if (states.Count(s => s.State == "occupied") == 1 &&
+                states.Any(s => s.Id == proposal.Spot.Id && s.State == "occupied") &&
+                replay[frame].Any(s => s.Id == proposal.Spot.Id && s.State == "occupied"))
+                clear++;
+        }
+        return clear;
+    }
+
+    private static void AssignAcceptedNames(
+        IReadOnlyList<ParkingSpot> existing,
+        List<Proposal> proposals,
+        ParkingDiscoveryOptions options)
+    {
+        // Allocate names only to accepted new places (no gaps caused by rejected proposals).
+        var names = existing.Select(s => s.Name.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        long number = options.StartNumber;
+        for (int i = 0; i < proposals.Count; i++)
+        {
+            if (proposals[i].ExistingIndex < 0)
+            {
+                string name;
+                do
+                {
+                    name = options.Label.Trim() + (number++).ToString(CultureInfo.InvariantCulture);
+                } while (!names.Add(name));
+                proposals[i] = proposals[i] with { Spot = proposals[i].Spot with { Name = name } };
+            }
+        }
     }
 
     private static ParkingSpot[] Layout(IReadOnlyList<ParkingSpot> existing, List<Proposal> proposals)
@@ -170,7 +235,8 @@ public static class ParkingSpotDiscovery
                 if (!usedTracks.Contains(e.Track) && !usedBoxes.Contains(e.Box))
                 {
                     e.Track.Boxes[frame] = boxes[e.Box];
-                    usedTracks.Add(e.Track); usedBoxes.Add(e.Box);
+                    usedTracks.Add(e.Track);
+                    usedBoxes.Add(e.Box);
                 }
             for (int b = 0; b < boxes.Count; b++)
                 if (!usedBoxes.Contains(b))
@@ -235,7 +301,8 @@ public static class ParkingSpotDiscovery
             points.AddRange((old.SupportPoints ?? []).Select(p => new Point(p.X, p.Y)));
         }
         for (int y = 0; y < 9; y++)
-            for (int x = 0; x < 9; x++) points.Add(new(median.X + median.Width * (.18 + .08 * x), median.Y + median.Height * (.18 + .08 * y)));
+            for (int x = 0; x < 9; x++)
+                points.Add(new(median.X + median.Width * (.18 + .08 * x), median.Y + median.Height * (.18 + .08 * y)));
         var candidates = points.Where(Valid).Distinct().Select(p =>
         {
             ulong mask = 0;
@@ -284,7 +351,8 @@ public static class ParkingSpotDiscovery
                             (group[2].Point.Y - group[1].Point.Y) * (group[3].Point.X - group[1].Point.X)) / (median.Width * median.Height);
                         double score = main.Quality + group.Skip(1).Average(p => p.Quality) + recovery * 2 + spread * .7 + area * .3;
                         if (score <= best) continue;
-                        best = score; selected = group;
+                        best = score;
+                        selected = group;
                     }
         }
         if (selected is null) return null;
@@ -292,35 +360,49 @@ public static class ParkingSpotDiscovery
         int count = Math.Max(3, old?.SupportPoints?.Length ?? 0);
         var chosen = selected.Skip(1).Select(c => c.Point).ToList();
         foreach (var candidate in candidates)
-            if (chosen.Count < count && candidate.Point != selected[0].Point && !chosen.Contains(candidate.Point)) chosen.Add(candidate.Point);
+            if (chosen.Count < count && candidate.Point != selected[0].Point && !chosen.Contains(candidate.Point))
+                chosen.Add(candidate.Point);
         if (chosen.Count < count) return null;
         return spot with
         {
-            X = selected[0].Point.X, Y = selected[0].Point.Y,
+            X = selected[0].Point.X,
+            Y = selected[0].Point.Y,
             SupportPoints = chosen.Select((p, i) => new ParkingSupportPoint(
                 old?.SupportPoints is { } prior && i < prior.Length ? prior[i].Id : Guid.NewGuid().ToString("N"), p.X, p.Y)).ToArray()
         };
     }
 
     private static bool Valid(Point p) => double.IsFinite(p.X) && double.IsFinite(p.Y) && p.X is >= 0 and <= 1 && p.Y is >= 0 and <= 1;
+
     private static bool ValidId(string? id) => !string.IsNullOrEmpty(id) && id.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_');
+
     private static bool ValidBox(ParkingBox b) => b is not null && double.IsFinite(b.X + b.Y + b.Width + b.Height) &&
         b.Width > 0 && b.Height > 0 && b.X >= 0 && b.Y >= 0 && b.X + b.Width <= 1.000001 && b.Y + b.Height <= 1.000001 &&
         float.IsFinite(b.Confidence) && b.Confidence is >= 0 and <= 1;
+
     private static bool Contains(ParkingBox b, Point p) => p.X >= b.X && p.X <= b.X + b.Width && p.Y >= b.Y && p.Y <= b.Y + b.Height;
+
     private static bool Interior(ParkingBox b, Point p) => p.X >= b.X + b.Width * .15 && p.X <= b.X + b.Width * .85 && p.Y >= b.Y + b.Height * .15 && p.Y <= b.Y + b.Height * .85;
+
     private static double Margin(ParkingBox b, Point p) => Math.Min(Math.Min((p.X - b.X) / b.Width, (b.X + b.Width - p.X) / b.Width),
         Math.Min((p.Y - b.Y) / b.Height, (b.Y + b.Height - p.Y) / b.Height));
+
     private static double Distance(Point a, Point b, ParkingBox scale) => Math.Sqrt(Math.Pow((a.X - b.X) / scale.Width, 2) + Math.Pow((a.Y - b.Y) / scale.Height, 2));
+
     private static double IoU(ParkingBox a, ParkingBox b)
     {
         double area = Math.Max(0, Math.Min(a.X + a.Width, b.X + b.Width) - Math.Max(a.X, b.X)) *
             Math.Max(0, Math.Min(a.Y + a.Height, b.Y + b.Height) - Math.Max(a.Y, b.Y));
         return area / (a.Width * a.Height + b.Width * b.Height - area);
     }
+
     private static ParkingBox Representative(ParkingBox[] boxes)
     {
-        double Median(Func<ParkingBox, double> selector) { var values = boxes.Select(selector).Order().ToArray(); return values[values.Length / 2]; }
+        double Median(Func<ParkingBox, double> selector)
+        {
+            var values = boxes.Select(selector).Order().ToArray();
+            return values[values.Length / 2];
+        }
         return new(Median(b => b.X), Median(b => b.Y), Median(b => b.Width), Median(b => b.Height), boxes[0].ClassId, boxes.Max(b => b.Confidence));
     }
 }

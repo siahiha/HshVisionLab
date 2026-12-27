@@ -13,6 +13,7 @@ public sealed class RecognitionDefinition
     public bool SupplementaryOcr { get; set; } = true;
     public float UnknownMatchThreshold { get; set; } = .35f;
     public int Threads { get; set; } = 1;
+
     public override string ToString() => Name;
 }
 
@@ -54,14 +55,15 @@ public sealed class TrackingCompletionSettings
             camera.RecognitionDefinitions.GroupBy(d => d.Id, StringComparer.Ordinal).Any(g => g.Count() != 1))
             throw new InvalidOperationException("Invalid or duplicate camera recognition definition.");
         foreach (var roi in camera.Rois.Where(r => r.Enabled))
-        foreach (var task in roi.Processing.Where(t => t.Enabled))
-        {
-            if (task.ExecutionMode == "Inline") continue;
-            if (task.ExecutionMode != "TrackAndQueue") throw new InvalidOperationException("Unknown recognition execution mode.");
-            var kind = task.Kind == ProcessingType.Face ? AnalysisKind.Face : task.Kind == ProcessingType.Plate ? AnalysisKind.Plate : AnalysisKind.Unknown;
-            if (kind == AnalysisKind.Unknown || !settings.SampleTypes.Any(s => s.Kind == kind) ||
-                !camera.RecognitionDefinitions.Any(d => d.Enabled && d.Id == task.RecognitionDefinitionId && d.Kind == kind))
-                throw new InvalidOperationException($"{roi.Name} / {task.Name}: select an enabled recognition destination of the same type.");
-        }
+            foreach (var task in roi.Processing.Where(t => t.Enabled))
+            {
+                if (task.ExecutionMode == "Inline") continue;
+                if (task.ExecutionMode != "TrackAndQueue")
+                    throw new InvalidOperationException("Unknown recognition execution mode.");
+                var kind = task.Kind == ProcessingType.Face ? AnalysisKind.Face : task.Kind == ProcessingType.Plate ? AnalysisKind.Plate : AnalysisKind.Unknown;
+                if (kind == AnalysisKind.Unknown || !settings.SampleTypes.Any(s => s.Kind == kind) ||
+                    !camera.RecognitionDefinitions.Any(d => d.Enabled && d.Id == task.RecognitionDefinitionId && d.Kind == kind))
+                    throw new InvalidOperationException($"{roi.Name} / {task.Name}: select an enabled recognition destination of the same type.");
+            }
     }
 }

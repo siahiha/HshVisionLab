@@ -3,60 +3,6 @@ using Microsoft.Data.Sqlite;
 
 namespace HshDetectionEngin.Identity;
 
-public sealed class IdentityPersonRecord
-{
-    public string Id { get; init; } = string.Empty;
-    public string Name { get; init; } = string.Empty;
-    public bool IsUnknown { get; init; }
-    public int PersonNumber { get; init; }
-    public DateTime CreatedAtUtc { get; init; }
-    public DateTime UpdatedAtUtc { get; init; }
-}
-
-public sealed class IdentityFaceSampleRecord
-{
-    public string Id { get; init; } = string.Empty;
-    public string PersonId { get; init; } = string.Empty;
-    public int PersonNumber { get; init; }
-    public string PersonName { get; init; } = string.Empty;
-    public int SampleNumber { get; init; }
-    public string OriginalFileName { get; init; } = string.Empty;
-    public string FileExtension { get; init; } = ".jpg";
-    public DateTime CreatedAtUtc { get; init; }
-    public float DetectionConfidence { get; init; }
-    public byte[] FaceImage { get; init; } = [];
-    public float[] Embedding { get; init; } = [];
-}
-
-public sealed class IdentityPalmSampleRecord
-{
-    public string Id { get; init; } = string.Empty;
-    public string PersonId { get; init; } = string.Empty;
-    public int PersonNumber { get; init; }
-    public string PersonName { get; init; } = string.Empty;
-    public int SampleNumber { get; init; }
-    public string OriginalFileName { get; init; } = string.Empty;
-    public DateTime CreatedAtUtc { get; init; }
-    public float DetectionConfidence { get; init; }
-    public byte[] PalmImage { get; init; } = [];
-    public float[] Embedding { get; init; } = [];
-}
-
-public sealed class PersonPlateRecord
-{
-    public string Id { get; init; } = string.Empty;
-    public string PersonId { get; init; } = string.Empty;
-    public string PlateText { get; init; } = string.Empty;
-    public string NormalizedText { get; init; } = string.Empty;
-    public bool IsPrimary { get; init; }
-    public string Notes { get; init; } = string.Empty;
-    public DateTime CreatedAtUtc { get; init; }
-    public DateTime UpdatedAtUtc { get; init; }
-}
-
-public sealed record IdentityMatch(string PersonId, string Name, float Similarity, int PersonNumber,
-    bool IsUnknown = false, string? MatchedSampleId = null);
-
 /// <summary>
 /// Shared SQLite store for people and all identity modalities.
 /// Face, palm and future modality adapters must use the same PersonId.
@@ -105,11 +51,7 @@ public sealed class IdentityDatabase : IDisposable
     {
         lock (_gate)
         {
-            using SqliteCommand command = CreateCommand("SELECT PersonId, PersonNumber, Name, IsUnknown, CreatedAtUtc, UpdatedAtUtc FROM People ORDER BY PersonNumber;");
-            using SqliteDataReader reader = command.ExecuteReader();
-            var result = new List<IdentityPersonRecord>();
-            while (reader.Read()) result.Add(ReadPerson(reader));
-            return result;
+            return GetPeopleUnsafe();
         }
     }
 
@@ -122,7 +64,8 @@ public sealed class IdentityDatabase : IDisposable
             using SqliteCommand command = CreateCommand("SELECT PersonId, COUNT(*) FROM PalmSamples GROUP BY PersonId;");
             using SqliteDataReader reader = command.ExecuteReader();
             var result = new Dictionary<string, int>(StringComparer.Ordinal);
-            while (reader.Read()) result[reader.GetString(0)] = Convert.ToInt32(reader.GetInt64(1), CultureInfo.InvariantCulture);
+            while (reader.Read())
+                result[reader.GetString(0)] = Convert.ToInt32(reader.GetInt64(1), CultureInfo.InvariantCulture);
             return result;
         }
     }
@@ -138,12 +81,20 @@ public sealed class IdentityDatabase : IDisposable
             DateTime now = DateTime.UtcNow;
             IdentityPersonRecord person = new()
             {
-                Id = Guid.NewGuid().ToString("N"), Name = normalized, IsUnknown = isUnknown,
-                PersonNumber = NextPersonNumberUnsafe(), CreatedAtUtc = now, UpdatedAtUtc = now
+                Id = Guid.NewGuid().ToString("N"),
+                Name = normalized,
+                IsUnknown = isUnknown,
+                PersonNumber = NextPersonNumberUnsafe(),
+                CreatedAtUtc = now,
+                UpdatedAtUtc = now
             };
             using SqliteCommand command = CreateCommand("INSERT INTO People(PersonId,PersonNumber,Name,IsUnknown,CreatedAtUtc,UpdatedAtUtc) VALUES($id,$number,$name,$unknown,$created,$updated);");
-            Add(command, "$id", person.Id); Add(command, "$number", person.PersonNumber); Add(command, "$name", person.Name);
-            Add(command, "$unknown", person.IsUnknown ? 1 : 0); Add(command, "$created", ToText(now)); Add(command, "$updated", ToText(now));
+            Add(command, "$id", person.Id);
+            Add(command, "$number", person.PersonNumber);
+            Add(command, "$name", person.Name);
+            Add(command, "$unknown", person.IsUnknown ? 1 : 0);
+            Add(command, "$created", ToText(now));
+            Add(command, "$updated", ToText(now));
             command.ExecuteNonQuery();
             return person;
         }
@@ -155,14 +106,21 @@ public sealed class IdentityDatabase : IDisposable
         lock (_gate)
         {
             IdentityPersonRecord? person = GetPeopleUnsafe().FirstOrDefault(item => item.Id == personId);
-            if (person is null || GetPeopleUnsafe().Any(item => item.Id != personId && item.Name.Equals(normalized, StringComparison.OrdinalIgnoreCase))) return false;
+            if (person is null || GetPeopleUnsafe().Any(item => item.Id != personId && item.Name.Equals(normalized, StringComparison.OrdinalIgnoreCase)))
+                return false;
             using SqliteCommand command = CreateCommand("UPDATE People SET Name=$name, IsUnknown=0, UpdatedAtUtc=$updated WHERE PersonId=$id;");
-            Add(command, "$name", normalized); Add(command, "$updated", ToText(DateTime.UtcNow)); Add(command, "$id", personId);
+            Add(command, "$name", normalized);
+            Add(command, "$updated", ToText(DateTime.UtcNow));
+            Add(command, "$id", personId);
             if (command.ExecuteNonQuery() == 0) return false;
             using SqliteCommand updateFace = CreateCommand("UPDATE FaceSamples SET PersonName=$name WHERE PersonId=$id;");
-            Add(updateFace, "$name", normalized); Add(updateFace, "$id", personId); updateFace.ExecuteNonQuery();
+            Add(updateFace, "$name", normalized);
+            Add(updateFace, "$id", personId);
+            updateFace.ExecuteNonQuery();
             using SqliteCommand updatePalm = CreateCommand("UPDATE PalmSamples SET PersonName=$name WHERE PersonId=$id;");
-            Add(updatePalm, "$name", normalized); Add(updatePalm, "$id", personId); updatePalm.ExecuteNonQuery();
+            Add(updatePalm, "$name", normalized);
+            Add(updatePalm, "$id", personId);
+            updatePalm.ExecuteNonQuery();
             return true;
         }
     }
@@ -185,7 +143,8 @@ public sealed class IdentityDatabase : IDisposable
             using SqliteTransaction transaction = _connection.BeginTransaction();
             string[] placeholders = ids.Select((_, index) => $"$id{index}").ToArray();
             using SqliteCommand command = CreateCommand($"DELETE FROM People WHERE PersonId IN ({string.Join(",", placeholders)});", transaction);
-            for (int index = 0; index < ids.Length; index++) Add(command, placeholders[index], ids[index]);
+            for (int index = 0; index < ids.Length; index++)
+                Add(command, placeholders[index], ids[index]);
             int deleted = command.ExecuteNonQuery();
             transaction.Commit();
             return deleted;
@@ -204,8 +163,14 @@ public sealed class IdentityDatabase : IDisposable
             var result = new List<PersonPlateRecord>();
             while (reader.Read()) result.Add(new PersonPlateRecord
             {
-                Id = reader.GetString(0), PersonId = reader.GetString(1), PlateText = reader.GetString(2), NormalizedText = reader.GetString(3),
-                IsPrimary = reader.GetInt32(4) != 0, Notes = reader.GetString(5), CreatedAtUtc = ParseTime(reader.GetString(6)), UpdatedAtUtc = ParseTime(reader.GetString(7))
+                Id = reader.GetString(0),
+                PersonId = reader.GetString(1),
+                PlateText = reader.GetString(2),
+                NormalizedText = reader.GetString(3),
+                IsPrimary = reader.GetInt32(4) != 0,
+                Notes = reader.GetString(5),
+                CreatedAtUtc = ParseTime(reader.GetString(6)),
+                UpdatedAtUtc = ParseTime(reader.GetString(7))
             });
             return result;
         }
@@ -213,23 +178,40 @@ public sealed class IdentityDatabase : IDisposable
 
     public PersonPlateRecord AddPlate(string personId, string plateText, bool isPrimary = false, string? notes = null)
     {
-        string display = plateText.Trim(); string normalized = NormalizePlate(display);
-        if (normalized.Length == 0) throw new ArgumentException("A plate number is required.", nameof(plateText));
+        string display = plateText.Trim();
+        string normalized = NormalizePlate(display);
+        if (normalized.Length == 0)
+            throw new ArgumentException("A plate number is required.", nameof(plateText));
         lock (_gate)
         {
-            if (FindPersonUnsafe(personId) is null) throw new InvalidOperationException("The selected person does not exist.");
+            if (FindPersonUnsafe(personId) is null)
+                throw new InvalidOperationException("The selected person does not exist.");
             DateTime now = DateTime.UtcNow;
             PersonPlateRecord plate = new()
             {
-                Id = Guid.NewGuid().ToString("N"), PersonId = personId, PlateText = display, NormalizedText = normalized,
-                IsPrimary = isPrimary, Notes = notes?.Trim() ?? string.Empty, CreatedAtUtc = now, UpdatedAtUtc = now
+                Id = Guid.NewGuid().ToString("N"),
+                PersonId = personId,
+                PlateText = display,
+                NormalizedText = normalized,
+                IsPrimary = isPrimary,
+                Notes = notes?.Trim() ?? string.Empty,
+                CreatedAtUtc = now,
+                UpdatedAtUtc = now
             };
             using SqliteTransaction transaction = _connection.BeginTransaction();
             if (isPrimary) SetPrimaryPlateUnsafe(personId, null, transaction);
             using SqliteCommand command = CreateCommand("INSERT INTO PersonPlates(PlateId,PersonId,PlateText,NormalizedText,IsPrimary,Notes,CreatedAtUtc,UpdatedAtUtc) VALUES($id,$person,$text,$normalized,$primary,$notes,$created,$updated);", transaction);
-            Add(command, "$id", plate.Id); Add(command, "$person", personId); Add(command, "$text", display); Add(command, "$normalized", normalized);
-            Add(command, "$primary", isPrimary ? 1 : 0); Add(command, "$notes", plate.Notes); Add(command, "$created", ToText(now)); Add(command, "$updated", ToText(now));
-            command.ExecuteNonQuery(); transaction.Commit(); return plate;
+            Add(command, "$id", plate.Id);
+            Add(command, "$person", personId);
+            Add(command, "$text", display);
+            Add(command, "$normalized", normalized);
+            Add(command, "$primary", isPrimary ? 1 : 0);
+            Add(command, "$notes", plate.Notes);
+            Add(command, "$created", ToText(now));
+            Add(command, "$updated", ToText(now));
+            command.ExecuteNonQuery();
+            transaction.Commit();
+            return plate;
         }
     }
 
@@ -238,7 +220,8 @@ public sealed class IdentityDatabase : IDisposable
         lock (_gate)
         {
             using SqliteCommand command = CreateCommand("DELETE FROM PersonPlates WHERE PlateId=$id;");
-            Add(command, "$id", plateId); return command.ExecuteNonQuery() > 0;
+            Add(command, "$id", plateId);
+            return command.ExecuteNonQuery() > 0;
         }
     }
 
@@ -252,17 +235,14 @@ public sealed class IdentityDatabase : IDisposable
             if (personId is not null) Add(command, "$person", personId);
             using SqliteDataReader reader = command.ExecuteReader();
             var result = new List<IdentityFaceSampleRecord>();
-            while (reader.Read()) result.Add(new IdentityFaceSampleRecord
-            {
-                Id = reader.GetString(0), PersonId = reader.GetString(1), PersonNumber = reader.GetInt32(2), PersonName = reader.GetString(3), SampleNumber = reader.GetInt32(4),
-                OriginalFileName = reader.GetString(5), FileExtension = reader.GetString(6), CreatedAtUtc = ParseTime(reader.GetString(7)), DetectionConfidence = reader.GetFloat(8),
-                FaceImage = includeImages ? (byte[])reader[9] : [], Embedding = BytesToEmbedding((byte[])reader[10])
-            });
+            while (reader.Read())
+                result.Add(ReadFaceSample(reader, includeImages));
             return result;
         }
     }
 
     public byte[] GetFaceImage(string sampleId) => GetFaceSamples(true).FirstOrDefault(item => item.Id == sampleId)?.FaceImage ?? [];
+
     public byte[] GetPalmImage(string sampleId) => GetPalmSamples().FirstOrDefault(item => item.Id == sampleId)?.PalmImage ?? [];
 
     public IReadOnlyList<IdentityPalmSampleRecord> GetPalmSamples(string? personId = null)
@@ -275,17 +255,21 @@ public sealed class IdentityDatabase : IDisposable
             if (personId is not null) Add(command, "$person", personId);
             using SqliteDataReader reader = command.ExecuteReader();
             var result = new List<IdentityPalmSampleRecord>();
-            while (reader.Read()) result.Add(new IdentityPalmSampleRecord
-            {
-                Id = reader.GetString(0), PersonId = reader.GetString(1), PersonNumber = reader.GetInt32(2), PersonName = reader.GetString(3), SampleNumber = reader.GetInt32(4),
-                OriginalFileName = reader.GetString(5), CreatedAtUtc = ParseTime(reader.GetString(6)), DetectionConfidence = reader.GetFloat(7), PalmImage = (byte[])reader[8], Embedding = BytesToEmbedding((byte[])reader[9])
-            });
+            while (reader.Read())
+                result.Add(ReadPalmSample(reader));
             return result;
         }
     }
 
-    public IdentityFaceSampleRecord RegisterFaceSample(string name, IReadOnlyList<float> embedding, byte[] image, string originalFileName,
-        string? personId = null, float detectionConfidence = 0, DateTime? createdAtUtc = null, bool isUnknown = false)
+    public IdentityFaceSampleRecord RegisterFaceSample(
+        string name,
+        IReadOnlyList<float> embedding,
+        byte[] image,
+        string originalFileName,
+        string? personId = null,
+        float detectionConfidence = 0,
+        DateTime? createdAtUtc = null,
+        bool isUnknown = false)
     {
         IdentityPersonRecord person = GetOrCreatePerson(name, personId, isUnknown);
         lock (_gate)
@@ -294,22 +278,46 @@ public sealed class IdentityDatabase : IDisposable
             DateTime created = (createdAtUtc ?? DateTime.UtcNow).ToUniversalTime();
             IdentityFaceSampleRecord sample = new()
             {
-                Id = Guid.NewGuid().ToString("N"), PersonId = person.Id, PersonNumber = person.PersonNumber, PersonName = person.Name,
-                SampleNumber = NextSampleNumberUnsafe("FaceSamples", person.Id), OriginalFileName = Path.GetFileName(originalFileName),
-                FileExtension = NormalizeExtension(originalFileName), CreatedAtUtc = created, DetectionConfidence = detectionConfidence,
-                FaceImage = image.ToArray(), Embedding = embedding.ToArray()
+                Id = Guid.NewGuid().ToString("N"),
+                PersonId = person.Id,
+                PersonNumber = person.PersonNumber,
+                PersonName = person.Name,
+                SampleNumber = NextSampleNumberUnsafe("FaceSamples", person.Id),
+                OriginalFileName = Path.GetFileName(originalFileName),
+                FileExtension = NormalizeExtension(originalFileName),
+                CreatedAtUtc = created,
+                DetectionConfidence = detectionConfidence,
+                FaceImage = image.ToArray(),
+                Embedding = embedding.ToArray()
             };
             using SqliteTransaction transaction = _connection.BeginTransaction();
             using SqliteCommand command = CreateCommand("INSERT INTO FaceSamples(SampleId,PersonId,PersonNumber,PersonName,SampleNumber,OriginalFileName,FileExtension,CreatedAtUtc,DetectionConfidence,FaceImage,Embedding) VALUES($id,$person,$personNumber,$personName,$number,$file,$extension,$created,$confidence,$image,$embedding);", transaction);
-            Add(command, "$id", sample.Id); Add(command, "$person", sample.PersonId); Add(command, "$personNumber", sample.PersonNumber); Add(command, "$personName", sample.PersonName);
-            Add(command, "$number", sample.SampleNumber); Add(command, "$file", sample.OriginalFileName); Add(command, "$extension", sample.FileExtension); Add(command, "$created", ToText(created));
-            Add(command, "$confidence", detectionConfidence); Add(command, "$image", sample.FaceImage); Add(command, "$embedding", EmbeddingToBytes(sample.Embedding)); command.ExecuteNonQuery();
-            TouchPersonUnsafe(person.Id, transaction); transaction.Commit(); return sample;
+            Add(command, "$id", sample.Id);
+            Add(command, "$person", sample.PersonId);
+            Add(command, "$personNumber", sample.PersonNumber);
+            Add(command, "$personName", sample.PersonName);
+            Add(command, "$number", sample.SampleNumber);
+            Add(command, "$file", sample.OriginalFileName);
+            Add(command, "$extension", sample.FileExtension);
+            Add(command, "$created", ToText(created));
+            Add(command, "$confidence", detectionConfidence);
+            Add(command, "$image", sample.FaceImage);
+            Add(command, "$embedding", EmbeddingToBytes(sample.Embedding));
+            command.ExecuteNonQuery();
+            TouchPersonUnsafe(person.Id, transaction);
+            transaction.Commit();
+            return sample;
         }
     }
 
-    public IdentityPalmSampleRecord RegisterPalmSample(string name, IReadOnlyList<float> embedding, byte[] image, string originalFileName,
-        string? personId = null, float detectionConfidence = 0, DateTime? createdAtUtc = null)
+    public IdentityPalmSampleRecord RegisterPalmSample(
+        string name,
+        IReadOnlyList<float> embedding,
+        byte[] image,
+        string originalFileName,
+        string? personId = null,
+        float detectionConfidence = 0,
+        DateTime? createdAtUtc = null)
     {
         IdentityPersonRecord person = GetOrCreatePerson(name, personId, false);
         lock (_gate)
@@ -318,16 +326,33 @@ public sealed class IdentityDatabase : IDisposable
             DateTime created = (createdAtUtc ?? DateTime.UtcNow).ToUniversalTime();
             IdentityPalmSampleRecord sample = new()
             {
-                Id = Guid.NewGuid().ToString("N"), PersonId = person.Id, PersonNumber = person.PersonNumber, PersonName = person.Name,
-                SampleNumber = NextSampleNumberUnsafe("PalmSamples", person.Id), OriginalFileName = Path.GetFileName(originalFileName), CreatedAtUtc = created,
-                DetectionConfidence = detectionConfidence, PalmImage = image.ToArray(), Embedding = embedding.ToArray()
+                Id = Guid.NewGuid().ToString("N"),
+                PersonId = person.Id,
+                PersonNumber = person.PersonNumber,
+                PersonName = person.Name,
+                SampleNumber = NextSampleNumberUnsafe("PalmSamples", person.Id),
+                OriginalFileName = Path.GetFileName(originalFileName),
+                CreatedAtUtc = created,
+                DetectionConfidence = detectionConfidence,
+                PalmImage = image.ToArray(),
+                Embedding = embedding.ToArray()
             };
             using SqliteTransaction transaction = _connection.BeginTransaction();
             using SqliteCommand command = CreateCommand("INSERT INTO PalmSamples(SampleId,PersonId,PersonNumber,PersonName,SampleNumber,OriginalFileName,CreatedAtUtc,DetectionConfidence,PalmImage,Embedding) VALUES($id,$person,$personNumber,$personName,$number,$file,$created,$confidence,$image,$embedding);", transaction);
-            Add(command, "$id", sample.Id); Add(command, "$person", sample.PersonId); Add(command, "$personNumber", sample.PersonNumber); Add(command, "$personName", sample.PersonName);
-            Add(command, "$number", sample.SampleNumber); Add(command, "$file", sample.OriginalFileName); Add(command, "$created", ToText(created)); Add(command, "$confidence", detectionConfidence);
-            Add(command, "$image", sample.PalmImage); Add(command, "$embedding", EmbeddingToBytes(sample.Embedding)); command.ExecuteNonQuery();
-            TouchPersonUnsafe(person.Id, transaction); transaction.Commit(); return sample;
+            Add(command, "$id", sample.Id);
+            Add(command, "$person", sample.PersonId);
+            Add(command, "$personNumber", sample.PersonNumber);
+            Add(command, "$personName", sample.PersonName);
+            Add(command, "$number", sample.SampleNumber);
+            Add(command, "$file", sample.OriginalFileName);
+            Add(command, "$created", ToText(created));
+            Add(command, "$confidence", detectionConfidence);
+            Add(command, "$image", sample.PalmImage);
+            Add(command, "$embedding", EmbeddingToBytes(sample.Embedding));
+            command.ExecuteNonQuery();
+            TouchPersonUnsafe(person.Id, transaction);
+            transaction.Commit();
+            return sample;
         }
     }
 
@@ -339,16 +364,23 @@ public sealed class IdentityDatabase : IDisposable
             foreach (IdentityFaceSampleRecord sample in GetFaceSamples())
             {
                 IdentityPersonRecord? person = FindPersonUnsafe(sample.PersonId);
-                if (person is null || person.IsUnknown || person.Name.StartsWith("Unknown #", StringComparison.OrdinalIgnoreCase)) continue;
-                float score = Cosine(embedding, sample.Embedding);
-                if (best is null || score > best.Similarity) best = new IdentityMatch(person.Id, person.Name, score, person.PersonNumber, person.IsUnknown, sample.Id);
+                if (person is null || person.IsUnknown || person.Name.StartsWith("Unknown #", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                float score = EmbeddingSimilarity.Cosine(embedding, sample.Embedding);
+                if (best is null || score > best.Similarity)
+                    best = new IdentityMatch(person.Id, person.Name, score, person.PersonNumber, person.IsUnknown, sample.Id);
             }
             return best is not null && best.Similarity >= minimumSimilarity ? best : null;
         }
     }
 
-    public IdentityMatch IdentifyOrCreateUnknown(IReadOnlyList<float> embedding, float minimumSimilarity, float unknownSimilarity,
-        byte[]? image, string fileName, float detectionConfidence)
+    public IdentityMatch IdentifyOrCreateUnknown(
+        IReadOnlyList<float> embedding,
+        float minimumSimilarity,
+        float unknownSimilarity,
+        byte[]? image,
+        string fileName,
+        float detectionConfidence)
     {
         lock (_gate)
         {
@@ -358,9 +390,11 @@ public sealed class IdentityDatabase : IDisposable
             foreach (IdentityFaceSampleRecord sample in GetFaceSamples())
             {
                 IdentityPersonRecord? person = FindPersonUnsafe(sample.PersonId);
-                if (person is null || (!person.IsUnknown && !person.Name.StartsWith("Unknown #", StringComparison.OrdinalIgnoreCase))) continue;
-                float score = Cosine(embedding, sample.Embedding);
-                if (bestUnknown is null || score > bestUnknown.Similarity) bestUnknown = new IdentityMatch(person.Id, person.Name, score, person.PersonNumber, true, sample.Id);
+                if (person is null || (!person.IsUnknown && !person.Name.StartsWith("Unknown #", StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                float score = EmbeddingSimilarity.Cosine(embedding, sample.Embedding);
+                if (bestUnknown is null || score > bestUnknown.Similarity)
+                    bestUnknown = new IdentityMatch(person.Id, person.Name, score, person.PersonNumber, true, sample.Id);
             }
             if (bestUnknown is not null && bestUnknown.Similarity >= unknownSimilarity)
             {
@@ -393,8 +427,13 @@ public sealed class IdentityDatabase : IDisposable
         }
     }
 
-    public IdentityMatch IdentifyOrCreateUnknownPalm(IReadOnlyList<float> embedding, float minimumSimilarity,
-        float unknownSimilarity, byte[]? image, string fileName, float detectionConfidence)
+    public IdentityMatch IdentifyOrCreateUnknownPalm(
+        IReadOnlyList<float> embedding,
+        float minimumSimilarity,
+        float unknownSimilarity,
+        byte[]? image,
+        string fileName,
+        float detectionConfidence)
     {
         lock (_gate)
         {
@@ -425,7 +464,8 @@ public sealed class IdentityDatabase : IDisposable
     public IdentityMatch RegisterUnknownPalmObservation(byte[] palmImage, string fileName, float detectionConfidence,
         string? personId = null)
     {
-        if (palmImage.Length == 0) throw new ArgumentException("A palm image is required.", nameof(palmImage));
+        if (palmImage.Length == 0)
+            throw new ArgumentException("A palm image is required.", nameof(palmImage));
         lock (_gate)
         {
             IdentityPersonRecord person = personId is null
@@ -441,16 +481,23 @@ public sealed class IdentityDatabase : IDisposable
     }
 
     public bool RemoveFaceSample(string sampleId) => RemoveSample("FaceSamples", "SampleId", sampleId);
+
     public bool RemovePalmSample(string sampleId) => RemoveSample("PalmSamples", "SampleId", sampleId);
 
     public bool MoveFaceSample(string sampleId, string targetPersonId)
     {
         lock (_gate)
         {
-            IdentityPersonRecord? target = FindPersonUnsafe(targetPersonId); IdentityFaceSampleRecord? source = GetFaceSamples(false).FirstOrDefault(item => item.Id == sampleId);
-            if (target is null || source is null || GetFaceSamples(false, targetPersonId).Count >= MaxSamplesPerPerson) return false;
+            IdentityPersonRecord? target = FindPersonUnsafe(targetPersonId);
+            IdentityFaceSampleRecord? source = GetFaceSamples(false).FirstOrDefault(item => item.Id == sampleId);
+            if (target is null || source is null || GetFaceSamples(false, targetPersonId).Count >= MaxSamplesPerPerson)
+                return false;
             using SqliteCommand command = CreateCommand("UPDATE FaceSamples SET PersonId=$person,PersonNumber=$number,PersonName=$name,SampleNumber=$sample WHERE SampleId=$id;");
-            Add(command, "$person", target.Id); Add(command, "$number", target.PersonNumber); Add(command, "$name", target.Name); Add(command, "$sample", NextSampleNumberUnsafe("FaceSamples", target.Id)); Add(command, "$id", sampleId);
+            Add(command, "$person", target.Id);
+            Add(command, "$number", target.PersonNumber);
+            Add(command, "$name", target.Name);
+            Add(command, "$sample", NextSampleNumberUnsafe("FaceSamples", target.Id));
+            Add(command, "$id", sampleId);
             return command.ExecuteNonQuery() > 0;
         }
     }
@@ -461,10 +508,14 @@ public sealed class IdentityDatabase : IDisposable
         {
             IdentityPersonRecord? target = FindPersonUnsafe(targetPersonId);
             IdentityPalmSampleRecord? source = GetPalmSamples().FirstOrDefault(item => item.Id == sampleId);
-            if (target is null || source is null || source.PersonId == target.Id || GetPalmSamples(target.Id).Count >= MaxSamplesPerPerson) return false;
+            if (target is null || source is null || source.PersonId == target.Id || GetPalmSamples(target.Id).Count >= MaxSamplesPerPerson)
+                return false;
             using SqliteCommand command = CreateCommand("UPDATE PalmSamples SET PersonId=$person,PersonNumber=$number,PersonName=$name,SampleNumber=$sample WHERE SampleId=$id;");
-            Add(command, "$person", target.Id); Add(command, "$number", target.PersonNumber); Add(command, "$name", target.Name);
-            Add(command, "$sample", NextSampleNumberUnsafe("PalmSamples", target.Id)); Add(command, "$id", sampleId);
+            Add(command, "$person", target.Id);
+            Add(command, "$number", target.PersonNumber);
+            Add(command, "$name", target.Name);
+            Add(command, "$sample", NextSampleNumberUnsafe("PalmSamples", target.Id));
+            Add(command, "$id", sampleId);
             return command.ExecuteNonQuery() > 0;
         }
     }
@@ -474,14 +525,25 @@ public sealed class IdentityDatabase : IDisposable
         if (targetPersonId == sourcePersonId) return false;
         lock (_gate)
         {
-            IdentityPersonRecord? target = FindPersonUnsafe(targetPersonId); IdentityPersonRecord? source = FindPersonUnsafe(sourcePersonId);
+            IdentityPersonRecord? target = FindPersonUnsafe(targetPersonId);
+            IdentityPersonRecord? source = FindPersonUnsafe(sourcePersonId);
             if (target is null || source is null) return false;
-            int faceCount = GetFaceSamples(false, target.Id).Count; int palmCount = GetPalmSamples(target.Id).Count;
-            if (faceCount + GetFaceSamples(false, source.Id).Count > MaxSamplesPerPerson || palmCount + GetPalmSamples(source.Id).Count > MaxSamplesPerPerson) throw new InvalidOperationException("Merging would exceed the maximum sample count for the target person.");
+            int faceCount = GetFaceSamples(false, target.Id).Count;
+            int palmCount = GetPalmSamples(target.Id).Count;
+            if (faceCount + GetFaceSamples(false, source.Id).Count > MaxSamplesPerPerson || palmCount + GetPalmSamples(source.Id).Count > MaxSamplesPerPerson)
+                throw new InvalidOperationException("Merging would exceed the maximum sample count for the target person.");
             using SqliteTransaction transaction = _connection.BeginTransaction();
-            MoveSamplesUnsafe("FaceSamples", source, target, transaction); MoveSamplesUnsafe("PalmSamples", source, target, transaction);
-            using SqliteCommand plates = CreateCommand("UPDATE PersonPlates SET PersonId=$target WHERE PersonId=$source;", transaction); Add(plates, "$target", target.Id); Add(plates, "$source", source.Id); plates.ExecuteNonQuery();
-            using SqliteCommand delete = CreateCommand("DELETE FROM People WHERE PersonId=$source;", transaction); Add(delete, "$source", source.Id); delete.ExecuteNonQuery(); transaction.Commit(); return true;
+            MoveSamplesUnsafe("FaceSamples", source, target, transaction);
+            MoveSamplesUnsafe("PalmSamples", source, target, transaction);
+            using SqliteCommand plates = CreateCommand("UPDATE PersonPlates SET PersonId=$target WHERE PersonId=$source;", transaction);
+            Add(plates, "$target", target.Id);
+            Add(plates, "$source", source.Id);
+            plates.ExecuteNonQuery();
+            using SqliteCommand delete = CreateCommand("DELETE FROM People WHERE PersonId=$source;", transaction);
+            Add(delete, "$source", source.Id);
+            delete.ExecuteNonQuery();
+            transaction.Commit();
+            return true;
         }
     }
 
@@ -489,7 +551,9 @@ public sealed class IdentityDatabase : IDisposable
     {
         lock (_gate)
         {
-            using SqliteCommand command = CreateCommand($"DELETE FROM {table} WHERE {key}=$id;"); Add(command, "$id", id); return command.ExecuteNonQuery() > 0;
+            using SqliteCommand command = CreateCommand($"DELETE FROM {table} WHERE {key}=$id;");
+            Add(command, "$id", id);
+            return command.ExecuteNonQuery() > 0;
         }
     }
 
@@ -500,7 +564,9 @@ public sealed class IdentityDatabase : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(target) ?? AppContext.BaseDirectory);
         lock (_gate)
         {
-            using SqliteCommand command = CreateCommand("VACUUM INTO $path;"); Add(command, "$path", target); command.ExecuteNonQuery();
+            using SqliteCommand command = CreateCommand("VACUUM INTO $path;");
+            Add(command, "$path", target);
+            command.ExecuteNonQuery();
         }
     }
 
@@ -516,44 +582,67 @@ public sealed class IdentityDatabase : IDisposable
 
     private void EnsureCapacityUnsafe(string personId, string table, string name)
     {
-        using SqliteCommand command = CreateCommand($"SELECT COUNT(*) FROM {table} WHERE PersonId=$person;"); Add(command, "$person", personId);
-        if (Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) >= MaxSamplesPerPerson) throw new InvalidOperationException($"Person '{name}' already has the maximum of {MaxSamplesPerPerson} samples.");
+        using SqliteCommand command = CreateCommand($"SELECT COUNT(*) FROM {table} WHERE PersonId=$person;");
+        Add(command, "$person", personId);
+        if (Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) >= MaxSamplesPerPerson)
+            throw new InvalidOperationException($"Person '{name}' already has the maximum of {MaxSamplesPerPerson} samples.");
     }
 
     private int NextSampleNumberUnsafe(string table, string personId)
     {
-        using SqliteCommand command = CreateCommand($"SELECT COALESCE(MAX(SampleNumber),0)+1 FROM {table} WHERE PersonId=$person;"); Add(command, "$person", personId); return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+        using SqliteCommand command = CreateCommand($"SELECT COALESCE(MAX(SampleNumber),0)+1 FROM {table} WHERE PersonId=$person;");
+        Add(command, "$person", personId);
+        return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
     }
 
     private void TouchPersonUnsafe(string personId, SqliteTransaction transaction)
     {
-        using SqliteCommand update = CreateCommand("UPDATE People SET UpdatedAtUtc=$updated WHERE PersonId=$id;", transaction); Add(update, "$updated", ToText(DateTime.UtcNow)); Add(update, "$id", personId); update.ExecuteNonQuery();
+        using SqliteCommand update = CreateCommand("UPDATE People SET UpdatedAtUtc=$updated WHERE PersonId=$id;", transaction);
+        Add(update, "$updated", ToText(DateTime.UtcNow));
+        Add(update, "$id", personId);
+        update.ExecuteNonQuery();
     }
 
     private void MoveSamplesUnsafe(string table, IdentityPersonRecord source, IdentityPersonRecord target, SqliteTransaction transaction)
     {
-        using SqliteCommand command = CreateCommand($"SELECT SampleId FROM {table} WHERE PersonId=$source ORDER BY SampleNumber;", transaction); Add(command, "$source", source.Id);
-        List<string> ids = []; using (SqliteDataReader reader = command.ExecuteReader()) while (reader.Read()) ids.Add(reader.GetString(0));
+        using SqliteCommand command = CreateCommand($"SELECT SampleId FROM {table} WHERE PersonId=$source ORDER BY SampleNumber;", transaction);
+        Add(command, "$source", source.Id);
+        List<string> ids = [];
+        using (SqliteDataReader reader = command.ExecuteReader()) while (reader.Read())
+                ids.Add(reader.GetString(0));
         int number = NextSampleNumberUnsafe(table, target.Id);
         foreach (string id in ids)
         {
             using SqliteCommand update = CreateCommand($"UPDATE {table} SET PersonId=$target,PersonNumber=$personNumber,PersonName=$name,SampleNumber=$number WHERE SampleId=$id;", transaction);
-            Add(update, "$target", target.Id); Add(update, "$personNumber", target.PersonNumber); Add(update, "$name", target.Name); Add(update, "$number", number++); Add(update, "$id", id); update.ExecuteNonQuery();
+            Add(update, "$target", target.Id);
+            Add(update, "$personNumber", target.PersonNumber);
+            Add(update, "$name", target.Name);
+            Add(update, "$number", number++);
+            Add(update, "$id", id);
+            update.ExecuteNonQuery();
         }
     }
 
     private void SetPrimaryPlateUnsafe(string personId, string? exceptPlateId, SqliteTransaction transaction)
     {
-        using SqliteCommand command = CreateCommand("UPDATE PersonPlates SET IsPrimary=0 WHERE PersonId=$person AND ($except IS NULL OR PlateId<>$except);", transaction); Add(command, "$person", personId); Add(command, "$except", exceptPlateId ?? (object)DBNull.Value); command.ExecuteNonQuery();
+        using SqliteCommand command = CreateCommand("UPDATE PersonPlates SET IsPrimary=0 WHERE PersonId=$person AND ($except IS NULL OR PlateId<>$except);", transaction);
+        Add(command, "$person", personId);
+        Add(command, "$except", exceptPlateId ?? (object)DBNull.Value);
+        command.ExecuteNonQuery();
     }
 
     private List<IdentityPersonRecord> GetPeopleUnsafe()
     {
-        using SqliteCommand command = CreateCommand("SELECT PersonId, PersonNumber, Name, IsUnknown, CreatedAtUtc, UpdatedAtUtc FROM People ORDER BY PersonNumber;"); using SqliteDataReader reader = command.ExecuteReader();
-        var result = new List<IdentityPersonRecord>(); while (reader.Read()) result.Add(ReadPerson(reader)); return result;
+        using SqliteCommand command = CreateCommand("SELECT PersonId, PersonNumber, Name, IsUnknown, CreatedAtUtc, UpdatedAtUtc FROM People ORDER BY PersonNumber;");
+        using SqliteDataReader reader = command.ExecuteReader();
+        var result = new List<IdentityPersonRecord>();
+        while (reader.Read())
+            result.Add(ReadPerson(reader));
+        return result;
     }
 
     private IdentityPersonRecord? FindPersonUnsafe(string id) => GetPeopleUnsafe().FirstOrDefault(item => item.Id == id);
+
     private IdentityMatch? FindBestPalmMatchUnsafe(IReadOnlyList<float> embedding, float minimumSimilarity,
         bool includeUnknown, bool onlyUnknown = false)
     {
@@ -564,14 +653,20 @@ public sealed class IdentityDatabase : IDisposable
             if (person is null) continue;
             bool unknown = person.IsUnknown || person.Name.StartsWith("Unknown Palm #", StringComparison.OrdinalIgnoreCase);
             if ((!includeUnknown && unknown) || (onlyUnknown && !unknown)) continue;
-            float score = Cosine(embedding, sample.Embedding);
+            float score = EmbeddingSimilarity.Cosine(embedding, sample.Embedding);
             if (best is null || score > best.Similarity)
                 best = new IdentityMatch(person.Id, person.Name, score, person.PersonNumber, unknown, sample.Id);
         }
         return best is not null && best.Similarity >= minimumSimilarity ? best : null;
     }
+
     private int NextPersonNumberUnsafe() => GetPeopleUnsafe().Select(item => item.PersonNumber).DefaultIfEmpty(0).Max() + 1;
-    private bool IsEmpty() { using SqliteCommand command = CreateCommand("SELECT (SELECT COUNT(*) FROM People)+(SELECT COUNT(*) FROM FaceSamples)+(SELECT COUNT(*) FROM PalmSamples);"); return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) == 0; }
+
+    private bool IsEmpty()
+    {
+        using SqliteCommand command = CreateCommand("SELECT (SELECT COUNT(*) FROM People)+(SELECT COUNT(*) FROM FaceSamples)+(SELECT COUNT(*) FROM PalmSamples);");
+        return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) == 0;
+    }
 
     private void EnsureSchema()
     {
@@ -583,54 +678,93 @@ public sealed class IdentityDatabase : IDisposable
             CREATE INDEX IF NOT EXISTS IX_FaceSamples_PersonId ON FaceSamples(PersonId);
             CREATE INDEX IF NOT EXISTS IX_PalmSamples_PersonId ON PalmSamples(PersonId);
             CREATE INDEX IF NOT EXISTS IX_PersonPlates_PersonId ON PersonPlates(PersonId);
-            """); command.ExecuteNonQuery();
+            """);
+        command.ExecuteNonQuery();
     }
 
     private void ImportLegacyFaceDatabase(string? path)
     {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) || string.Equals(Path.GetFullPath(path), DatabasePath, StringComparison.OrdinalIgnoreCase)) return;
-        using var source = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = SqliteOpenMode.ReadOnly }.ToString()); source.Open();
-        using SqliteCommand people = source.CreateCommand(); people.CommandText = "SELECT PersonId,PersonNumber,Name,IsUnknown,CreatedAtUtc,UpdatedAtUtc FROM People;";
-        using SqliteDataReader reader = people.ExecuteReader(); var mapping = new Dictionary<string, string>();
-        while (reader.Read()) { IdentityPersonRecord person = ImportPerson(reader.GetString(2), reader.GetInt32(3) != 0, reader.GetInt32(1)); mapping[reader.GetString(0)] = person.Id; }
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) || string.Equals(Path.GetFullPath(path), DatabasePath, StringComparison.OrdinalIgnoreCase))
+            return;
+        using var source = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            Mode = SqliteOpenMode.ReadOnly
+        }.ToString());
+        source.Open();
+        using SqliteCommand people = source.CreateCommand();
+        people.CommandText = "SELECT PersonId,PersonNumber,Name,IsUnknown,CreatedAtUtc,UpdatedAtUtc FROM People;";
+        using SqliteDataReader reader = people.ExecuteReader();
+        var mapping = new Dictionary<string, string>();
+        while (reader.Read())
+        {
+            IdentityPersonRecord person = ImportPerson(reader.GetString(2), reader.GetInt32(3) != 0, reader.GetInt32(1));
+            mapping[reader.GetString(0)] = person.Id;
+        }
         reader.Close();
-        using SqliteCommand samples = source.CreateCommand(); samples.CommandText = "SELECT PersonId,SampleNumber,OriginalFileName,FileExtension,CreatedAtUtc,DetectionConfidence,FaceImage,Embedding FROM FaceSamples;";
+        using SqliteCommand samples = source.CreateCommand();
+        samples.CommandText = "SELECT PersonId,SampleNumber,OriginalFileName,FileExtension,CreatedAtUtc,DetectionConfidence,FaceImage,Embedding FROM FaceSamples;";
         using SqliteDataReader sampleReader = samples.ExecuteReader();
         while (sampleReader.Read() && mapping.TryGetValue(sampleReader.GetString(0), out string? personId))
         {
-            IdentityPersonRecord? person = FindPerson(personId); if (person is null) continue;
+            IdentityPersonRecord? person = FindPerson(personId);
+            if (person is null) continue;
             string fileName = sampleReader.GetString(2);
             DateTime createdAtUtc = ParseTime(sampleReader.GetString(4));
             byte[] image = (byte[])sampleReader[6];
             float[] embedding = BytesToEmbedding((byte[])sampleReader[7]);
             if (GetFaceSamples(false, person.Id).Any(existing =>
                 existing.OriginalFileName.Equals(fileName, StringComparison.OrdinalIgnoreCase) &&
-                existing.CreatedAtUtc == createdAtUtc && existing.Embedding.SequenceEqual(embedding))) continue;
-            try { RegisterFaceSample(person.Name, embedding, image, fileName, person.Id, sampleReader.GetFloat(5), createdAtUtc, person.IsUnknown); } catch (InvalidOperationException) { }
+                existing.CreatedAtUtc == createdAtUtc && existing.Embedding.SequenceEqual(embedding)))
+                continue;
+            try
+            {
+                RegisterFaceSample(person.Name, embedding, image, fileName, person.Id, sampleReader.GetFloat(5), createdAtUtc, person.IsUnknown);
+            }
+            catch (InvalidOperationException) { }
         }
     }
 
     private void ImportLegacyPalmDatabase(string? path)
     {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) || string.Equals(Path.GetFullPath(path), DatabasePath, StringComparison.OrdinalIgnoreCase)) return;
-        using var source = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = SqliteOpenMode.ReadOnly }.ToString()); source.Open();
-        using SqliteCommand people = source.CreateCommand(); people.CommandText = "SELECT PersonId,PersonNumber,Name,CreatedAtUtc,UpdatedAtUtc FROM PalmPeople;";
-        using SqliteDataReader reader = people.ExecuteReader(); var mapping = new Dictionary<string, string>();
-        while (reader.Read()) { IdentityPersonRecord person = ImportPerson(reader.GetString(2), false, reader.GetInt32(1)); mapping[reader.GetString(0)] = person.Id; }
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) || string.Equals(Path.GetFullPath(path), DatabasePath, StringComparison.OrdinalIgnoreCase))
+            return;
+        using var source = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            Mode = SqliteOpenMode.ReadOnly
+        }.ToString());
+        source.Open();
+        using SqliteCommand people = source.CreateCommand();
+        people.CommandText = "SELECT PersonId,PersonNumber,Name,CreatedAtUtc,UpdatedAtUtc FROM PalmPeople;";
+        using SqliteDataReader reader = people.ExecuteReader();
+        var mapping = new Dictionary<string, string>();
+        while (reader.Read())
+        {
+            IdentityPersonRecord person = ImportPerson(reader.GetString(2), false, reader.GetInt32(1));
+            mapping[reader.GetString(0)] = person.Id;
+        }
         reader.Close();
-        using SqliteCommand samples = source.CreateCommand(); samples.CommandText = "SELECT PersonId,SampleNumber,OriginalFileName,CreatedAtUtc,DetectionConfidence,PalmImage,Embedding FROM PalmSamples;";
+        using SqliteCommand samples = source.CreateCommand();
+        samples.CommandText = "SELECT PersonId,SampleNumber,OriginalFileName,CreatedAtUtc,DetectionConfidence,PalmImage,Embedding FROM PalmSamples;";
         using SqliteDataReader sampleReader = samples.ExecuteReader();
         while (sampleReader.Read() && mapping.TryGetValue(sampleReader.GetString(0), out string? personId))
         {
-            IdentityPersonRecord? person = FindPerson(personId); if (person is null) continue;
+            IdentityPersonRecord? person = FindPerson(personId);
+            if (person is null) continue;
             string fileName = sampleReader.GetString(2);
             DateTime createdAtUtc = ParseTime(sampleReader.GetString(3));
             byte[] image = (byte[])sampleReader[5];
             float[] embedding = BytesToEmbedding((byte[])sampleReader[6]);
             if (GetPalmSamples(person.Id).Any(existing =>
                 existing.OriginalFileName.Equals(fileName, StringComparison.OrdinalIgnoreCase) &&
-                existing.CreatedAtUtc == createdAtUtc && existing.Embedding.SequenceEqual(embedding))) continue;
-            try { RegisterPalmSample(person.Name, embedding, image, fileName, person.Id, sampleReader.GetFloat(4), createdAtUtc); } catch (InvalidOperationException) { }
+                existing.CreatedAtUtc == createdAtUtc && existing.Embedding.SequenceEqual(embedding)))
+                continue;
+            try
+            {
+                RegisterPalmSample(person.Name, embedding, image, fileName, person.Id, sampleReader.GetFloat(4), createdAtUtc);
+            }
+            catch (InvalidOperationException) { }
         }
     }
 
@@ -641,17 +775,96 @@ public sealed class IdentityDatabase : IDisposable
         return existing ?? CreatePerson(name, unknown);
     }
 
-    private SqliteCommand CreateCommand(string sql, SqliteTransaction? transaction = null) { ThrowIfDisposed(); SqliteCommand command = _connection.CreateCommand(); command.CommandText = sql; command.Transaction = transaction; return command; }
-    private static IdentityPersonRecord ReadPerson(SqliteDataReader reader) => new() { Id = reader.GetString(0), PersonNumber = reader.GetInt32(1), Name = reader.GetString(2), IsUnknown = reader.GetInt32(3) != 0, CreatedAtUtc = ParseTime(reader.GetString(4)), UpdatedAtUtc = ParseTime(reader.GetString(5)) };
-    private static string NormalizeName(string value) { if (string.IsNullOrWhiteSpace(value)) throw new ArgumentException("A person name is required.", nameof(value)); return value.Trim(); }
+    private SqliteCommand CreateCommand(string sql, SqliteTransaction? transaction = null)
+    {
+        ThrowIfDisposed();
+        SqliteCommand command = _connection.CreateCommand();
+        command.CommandText = sql;
+        command.Transaction = transaction;
+        return command;
+    }
+
+    private static IdentityFaceSampleRecord ReadFaceSample(SqliteDataReader reader, bool includeImages) => new()
+    {
+        Id = reader.GetString(0),
+        PersonId = reader.GetString(1),
+        PersonNumber = reader.GetInt32(2),
+        PersonName = reader.GetString(3),
+        SampleNumber = reader.GetInt32(4),
+        OriginalFileName = reader.GetString(5),
+        FileExtension = reader.GetString(6),
+        CreatedAtUtc = ParseTime(reader.GetString(7)),
+        DetectionConfidence = reader.GetFloat(8),
+        FaceImage = includeImages ? (byte[])reader[9] : [],
+        Embedding = BytesToEmbedding((byte[])reader[10])
+    };
+
+    private static IdentityPalmSampleRecord ReadPalmSample(SqliteDataReader reader) => new()
+    {
+        Id = reader.GetString(0),
+        PersonId = reader.GetString(1),
+        PersonNumber = reader.GetInt32(2),
+        PersonName = reader.GetString(3),
+        SampleNumber = reader.GetInt32(4),
+        OriginalFileName = reader.GetString(5),
+        CreatedAtUtc = ParseTime(reader.GetString(6)),
+        DetectionConfidence = reader.GetFloat(7),
+        PalmImage = (byte[])reader[8],
+        Embedding = BytesToEmbedding((byte[])reader[9])
+    };
+
+    private static IdentityPersonRecord ReadPerson(SqliteDataReader reader) => new()
+    {
+        Id = reader.GetString(0),
+        PersonNumber = reader.GetInt32(1),
+        Name = reader.GetString(2),
+        IsUnknown = reader.GetInt32(3) != 0,
+        CreatedAtUtc = ParseTime(reader.GetString(4)),
+        UpdatedAtUtc = ParseTime(reader.GetString(5))
+    };
+
+    private static string NormalizeName(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            throw new ArgumentException("A person name is required.", nameof(value));
+        return value.Trim();
+    }
+
     public static string NormalizePlate(string value) => new(value.Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
+
     private static string NormalizeExtension(string value) => Path.GetExtension(value).ToLowerInvariant() switch { ".jpeg" => ".jpg", ".jpg" => ".jpg", ".png" => ".png", _ => ".jpg" };
+
     private static string ToText(DateTime value) => value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
+
     private static DateTime ParseTime(string value) => DateTime.Parse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind).ToUniversalTime();
-    private static byte[] EmbeddingToBytes(IReadOnlyList<float> values) { byte[] bytes = new byte[values.Count * sizeof(float)]; Buffer.BlockCopy(values.ToArray(), 0, bytes, 0, bytes.Length); return bytes; }
-    private static float[] BytesToEmbedding(byte[] value) { float[] result = new float[value.Length / sizeof(float)]; Buffer.BlockCopy(value, 0, result, 0, value.Length); return result; }
-    private static float Cosine(IReadOnlyList<float> a, IReadOnlyList<float> b) { if (a.Count != b.Count || a.Count == 0) return 0; double dot = 0, aa = 0, bb = 0; for (int i = 0; i < a.Count; i++) { dot += a[i] * b[i]; aa += a[i] * a[i]; bb += b[i] * b[i]; } return aa <= 0 || bb <= 0 ? 0 : (float)(dot / Math.Sqrt(aa * bb)); }
+
+    private static byte[] EmbeddingToBytes(IReadOnlyList<float> values)
+    {
+        byte[] bytes = new byte[values.Count * sizeof(float)];
+        Buffer.BlockCopy(values.ToArray(), 0, bytes, 0, bytes.Length);
+        return bytes;
+    }
+
+    private static float[] BytesToEmbedding(byte[] value)
+    {
+        float[] result = new float[value.Length / sizeof(float)];
+        Buffer.BlockCopy(value, 0, result, 0, value.Length);
+        return result;
+    }
+
     private static void Add(SqliteCommand command, string name, object value) => command.Parameters.AddWithValue(name, value);
-    private void ThrowIfDisposed() { if (_disposed) throw new ObjectDisposedException(nameof(IdentityDatabase)); }
-    public void Dispose() { if (_disposed) return; _disposed = true; _connection.Dispose(); GC.SuppressFinalize(this); }
+
+    private void ThrowIfDisposed()
+    {
+        if (_disposed)
+            throw new ObjectDisposedException(nameof(IdentityDatabase));
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _connection.Dispose();
+        GC.SuppressFinalize(this);
+    }
 }

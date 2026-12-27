@@ -10,6 +10,7 @@ internal sealed class FaceCompletionRecognizer : IRecognitionProcessor
     private readonly InferenceSession _session;
     private readonly FaceDatabase _database;
     private readonly RecognitionDefinition _definition;
+
     private sealed record PendingIdentity(float[] Embedding, byte[] Jpeg);
 
     public FaceCompletionRecognizer(RecognitionDefinition definition, FaceDatabase database)
@@ -33,7 +34,8 @@ internal sealed class FaceCompletionRecognizer : IRecognitionProcessor
         using var runOptions = new RunOptions();
         using var outputs = _session.Run(runOptions, new Dictionary<string, OrtValue> { [_session.InputNames.First()] = tensor }, _session.OutputNames);
         float[] embedding = outputs.First().GetTensorDataAsSpan<float>().ToArray();
-        if (embedding.Length == 0 || embedding.Any(x => !float.IsFinite(x)) || !embedding.Any(x => x != 0)) throw new InvalidDataException("Invalid face embedding.");
+        if (embedding.Length == 0 || embedding.Any(x => !float.IsFinite(x)) || !embedding.Any(x => x != 0))
+            throw new InvalidDataException("Invalid face embedding.");
         byte[] jpeg = FacePipeline.EncodeJpeg(aligned);
         var metadata = detection.Metadata is null ? new Dictionary<string, object?>() : new Dictionary<string, object?>(detection.Metadata);
         metadata["PendingIdentity"] = new PendingIdentity(embedding, jpeg);

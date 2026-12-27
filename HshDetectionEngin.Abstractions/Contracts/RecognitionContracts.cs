@@ -23,8 +23,18 @@ public interface ITrackRecognitionSession
 public sealed record TrackRecognitionRead(AnalysisDetection Result, bool AwaitNextFrame = false,
     AnalysisDetection? SingleFrameFallback = null);
 
-public sealed record SampleBufferStatus(AnalysisKind Kind, int Pending, int Capacity, int InFlight,
-    long MemoryBytes, long Replaced, long Dropped, long Expired, long Retried, long Completed, double LastCompletionMs);
+public sealed record SampleBufferStatus(
+    AnalysisKind Kind,
+    int Pending,
+    int Capacity,
+    int InFlight,
+    long MemoryBytes,
+    long Replaced,
+    long Dropped,
+    long Expired,
+    long Retried,
+    long Completed,
+    double LastCompletionMs);
 
 public sealed record SampleBufferEntry(AnalysisKind Kind, int? TrackId, string RoiName, string RecognitionName,
     string State, double AgeMs, int Attempts);

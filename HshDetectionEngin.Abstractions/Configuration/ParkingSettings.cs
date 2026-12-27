@@ -38,17 +38,20 @@ public sealed record ParkingCamera
 }
 
 public sealed record ParkingSupportPoint(string Id, double X, double Y);
+
 public sealed record ParkingSpot(string Id, string Name, double X, double Y)
 {
     public const int MaximumSupportPoints = 8;
     // Null also identifies a legacy edit that does not know about support points.
     public ParkingSupportPoint[]? SupportPoints { get; init; }
 }
+
 public sealed record ParkingBox(double X, double Y, double Width, double Height, int ClassId, float Confidence)
 {
     public bool Contains(ParkingSpot spot) =>
         spot.X >= X && spot.X <= X + Width && spot.Y >= Y && spot.Y <= Y + Height;
 }
+
 public sealed record ParkingSpotState(string Id, string State)
 {
     // An expired ambiguous observation must not be replaced by a saved checkpoint.
@@ -58,10 +61,25 @@ public sealed record ParkingSpotState(string Id, string State)
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public DateTime? SavedAtUtc { get; init; }
 }
-public sealed record ParkingHistoryObservation(string CameraId, string CameraName, string SpotId, string SpotName,
-    string State, DateTime FirstObservedAtUtc, DateTime ConfirmedAtUtc, byte[]? VehicleJpeg, string TargetType = ParkingTarget.Vehicle);
-public sealed record ParkingSample(DateTime? CapturedAtUtc, DateTime? LastSuccessUtc, string Status,
-    IReadOnlyList<ParkingBox> Boxes, IReadOnlyList<ParkingSpotState> Spots, byte[]? Jpeg)
+
+public sealed record ParkingHistoryObservation(
+    string CameraId,
+    string CameraName,
+    string SpotId,
+    string SpotName,
+    string State,
+    DateTime FirstObservedAtUtc,
+    DateTime ConfirmedAtUtc,
+    byte[]? VehicleJpeg,
+    string TargetType = ParkingTarget.Vehicle);
+
+public sealed record ParkingSample(
+    DateTime? CapturedAtUtc,
+    DateTime? LastSuccessUtc,
+    string Status,
+    IReadOnlyList<ParkingBox> Boxes,
+    IReadOnlyList<ParkingSpotState> Spots,
+    byte[]? Jpeg)
 {
     public long FrameId { get; init; }
 

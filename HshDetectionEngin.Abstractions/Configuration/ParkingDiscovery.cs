@@ -11,8 +11,10 @@ public sealed record ParkingDiscoveryOptions(string Label = "A", int StartNumber
 }
 
 public sealed record ParkingDiscoveryRequest(ParkingCamera Camera, ParkingDiscoveryOptions Options);
+
 public sealed record ParkingDiscoveryUpdate(int ElapsedMilliseconds, int DurationMilliseconds, int Samples,
     string Phase, ParkingDiscoveryResult? Preview);
+
 public sealed record ParkingDiscoveryResult(ParkingSpot[] Spots, int Added, int Updated, int NeedsReview,
     int Samples, ParkingSample? Sample)
 {

@@ -73,7 +73,9 @@ public sealed class FrameSource : IFrameSource
     public bool IsRunning { get; private set; }
     /// <summary>Stream metadata reported by the most recently connected RTSP capture.</summary>
     public CaptureDiagnostics? Diagnostics { get; private set; }
+
     public sealed record CaptureDiagnostics(int DecoderThreads, double FramesPerSecond, int Width, int Height);
+
     public int QueueCount
     {
         get

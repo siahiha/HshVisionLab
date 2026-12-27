@@ -18,7 +18,8 @@ internal sealed class ProcessingHistoryCooldown
         {
             // Keep the maximum supported interval, so another task's shorter
             // cooldown (or a setting change) cannot erase this identity early.
-            while (_expiry.Count > 0 && timestamp - _expiry.Min.Timestamp >= TimeSpan.FromHours(1)) Evict();
+            while (_expiry.Count > 0 && timestamp - _expiry.Min.Timestamp >= TimeSpan.FromHours(1))
+                Evict();
             if (cooldownSeconds > 0 && _times.TryGetValue(key, out DateTime previous) &&
                 timestamp - previous < TimeSpan.FromSeconds(cooldownSeconds)) return false;
             if (_times.Remove(key, out previous)) _expiry.Remove((previous, key));
@@ -41,7 +42,8 @@ internal sealed class ProcessingHistoryCooldown
         lock (_gate)
         {
             foreach (string key in _times.Where(pair => (!fromUtc.HasValue || pair.Value >= fromUtc.Value) &&
-                         (!toUtc.HasValue || pair.Value <= toUtc.Value)).Select(pair => pair.Key).ToArray()) _times.Remove(key);
+                         (!toUtc.HasValue || pair.Value <= toUtc.Value)).Select(pair => pair.Key).ToArray())
+                _times.Remove(key);
             _expiry.Clear();
             foreach (var pair in _times) _expiry.Add((pair.Value, pair.Key));
         }

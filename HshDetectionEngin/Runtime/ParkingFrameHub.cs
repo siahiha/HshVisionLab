@@ -1,43 +1,13 @@
 using System.Runtime.CompilerServices;
-using System.Globalization;
 using Emgu.CV;
 using HshDetectionEngin.Capture;
 
 namespace HshDetectionEngin;
 
-public sealed record ParkingLiveFrame(long Sequence, DateTime CapturedUtc, byte[] Jpeg);
-
-internal sealed record ParkingSource(string Kind, string Address, string Transport)
-{
-    public static ParkingSource From(ParkingCamera camera) => Create(camera.SourceKind,
-        (camera.SourceKind == "shared" ? camera.SharedCameraId : camera.SourceUrl) ?? "",
-        camera.Transport);
-
-    public static ParkingSource Create(string kind, string address, string transport)
-    {
-        if (kind == "usb")
-            address = CameraSourceAddress.TryGetUsbIndex(address, out int index) ? index.ToString(CultureInfo.InvariantCulture)
-                : address.ToUpperInvariant();
-        return new(kind, address, kind == "rtsp" ? transport.ToLowerInvariant() : "");
-    }
-
-    public override string ToString() => Kind;
-}
-
-internal sealed record ParkingSourceFrame(Mat Image, long Session, long Sequence, DateTime CapturedUtc);
-
-// A successful dequeue owns a newly decoded frame even if a parked scene has
-// identical pixels. Negative session IDs cannot collide with managed cameras.
-internal sealed class ParkingDecodedFrameClock
-{
-    private static long _nextSession;
-    private readonly long _session = -Interlocked.Increment(ref _nextSession);
-    private long _sequence;
-    public ParkingSourceFrame Next(Mat image) => new(image, _session, Interlocked.Increment(ref _sequence), DateTime.UtcNow);
-}
-
 // A source has one capture owner for its live viewers and periodic sample requests.
-internal sealed class ParkingFrameHub(Func<string, CameraRuntime?> findSharedCamera, CancellationToken lifetime,
+internal sealed class ParkingFrameHub(
+    Func<string, CameraRuntime?> findSharedCamera,
+    CancellationToken lifetime,
     Func<string, string, CameraRuntime?>? findRunningCamera = null,
     Func<string, string?>? resolveUsbAlias = null,
     Func<IFrameSource>? createDecoder = null)
@@ -65,7 +35,8 @@ internal sealed class ParkingFrameHub(Func<string, CameraRuntime?> findSharedCam
         var retained = new HashSet<Feed>();
         foreach (var camera in cameras)
         {
-            if (!camera.Enabled || string.IsNullOrWhiteSpace(camera.Model) || camera.SourceKind is not ("rtsp" or "usb")) continue;
+            if (!camera.Enabled || string.IsNullOrWhiteSpace(camera.Model) || camera.SourceKind is not ("rtsp" or "usb"))
+                continue;
             var source = ParkingSource.From(camera);
             if (source.Address.Length == 0) continue;
             var feed = await WithFeedKeyAsync(source, key =>
@@ -108,7 +79,8 @@ internal sealed class ParkingFrameHub(Func<string, CameraRuntime?> findSharedCam
         var feed = await WithFeedKeyAsync(source, key =>
         {
             var active = GetFeed(key);
-            if (active.Viewers++ == 0) active.ReconnectDelayMs = Math.Clamp(reconnectDelaySec, 1, 120) * 1000;
+            if (active.Viewers++ == 0)
+                active.ReconnectDelayMs = Math.Clamp(reconnectDelaySec, 1, 120) * 1000;
             return active;
         }).ConfigureAwait(false);
         try
@@ -262,7 +234,10 @@ internal sealed class ParkingFrameHub(Func<string, CameraRuntime?> findSharedCam
                         feed.RetryWait = new(TaskCreationOptions.RunContinuationsAsynchronously);
                         wait = feed.RetryWait.Task;
                     }
-                    try { await wait.WaitAsync(TimeSpan.FromMilliseconds(feed.ReconnectDelayMs), lifetime).ConfigureAwait(false); }
+                    try
+                    {
+                        await wait.WaitAsync(TimeSpan.FromMilliseconds(feed.ReconnectDelayMs), lifetime).ConfigureAwait(false);
+                    }
                     catch (TimeoutException) { }
                     finally { lock (_gate) feed.RetryWait = null; }
                     continue;
@@ -348,14 +323,16 @@ internal sealed class ParkingFrameHub(Func<string, CameraRuntime?> findSharedCam
         {
             if (result.Task.IsCompleted || camera.GetCaptureStamp(borrowed) is not { } stamp) return;
             Mat copy = borrowed.Clone();
-            if (!result.TrySetResult(new(copy, stamp.Session, stamp.Sequence, stamp.CapturedUtc))) copy.Dispose();
+            if (!result.TrySetResult(new(copy, stamp.Session, stamp.Sequence, stamp.CapturedUtc)))
+                copy.Dispose();
         }
 
         camera.FrameSource.FrameAvailable += CopyBorrowedFrame;
         try
         {
             ParkingSourceFrame? frame = await result.Task.ConfigureAwait(false);
-            if (camera.IsRunning && ReferenceEquals(camera, findSharedCamera(camera.Settings.Id))) return frame;
+            if (camera.IsRunning && ReferenceEquals(camera, findSharedCamera(camera.Settings.Id)))
+                return frame;
             frame?.Image.Dispose();
             return null;
         }

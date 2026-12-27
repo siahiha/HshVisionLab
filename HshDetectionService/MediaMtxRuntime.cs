@@ -76,7 +76,8 @@ public sealed class MediaMtxRuntime : IDisposable
 
     public string GetPathName(string cameraId)
     {
-        if (string.IsNullOrWhiteSpace(cameraId)) throw new ArgumentException("Camera id is required.", nameof(cameraId));
+        if (string.IsNullOrWhiteSpace(cameraId))
+            throw new ArgumentException("Camera id is required.", nameof(cameraId));
         var builder = new StringBuilder("camera-");
         foreach (char character in cameraId.Trim())
             builder.Append(char.IsLetterOrDigit(character) || character is '-' or '_' ? char.ToLowerInvariant(character) : '-');
@@ -94,7 +95,8 @@ public sealed class MediaMtxRuntime : IDisposable
     public async Task EnsurePathAsync(string cameraId, string sourceUrl, CancellationToken cancellationToken = default)
     {
         if (!IsPlatformSupported) throw new PlatformNotSupportedException();
-        if (string.IsNullOrWhiteSpace(sourceUrl)) throw new ArgumentException("RTSP source URL is required.", nameof(sourceUrl));
+        if (string.IsNullOrWhiteSpace(sourceUrl))
+            throw new ArgumentException("RTSP source URL is required.", nameof(sourceUrl));
         if (!SupportsSource(sourceUrl))
             throw new ArgumentException("MediaMTX requires a valid RTSP source URL.", nameof(sourceUrl));
 
@@ -249,7 +251,10 @@ public sealed class MediaMtxRuntime : IDisposable
             return new MediaMtxProbe(true, webRtcReady, message);
         }
         catch (HttpRequestException) { return new MediaMtxProbe(false, false, string.Empty); }
-        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested) { return new MediaMtxProbe(false, false, string.Empty); }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new MediaMtxProbe(false, false, string.Empty);
+        }
     }
 
     private static int ReadAddressPort(JsonElement root, string propertyName)
@@ -294,7 +299,10 @@ public sealed class MediaMtxRuntime : IDisposable
 
     private static async Task<string> ReadProcessErrorAsync(Process process)
     {
-        try { return (await process.StandardError.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false)).Trim(); }
+        try
+        {
+            return (await process.StandardError.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false)).Trim();
+        }
         catch { return string.Empty; }
     }
 
@@ -314,7 +322,8 @@ public sealed class MediaMtxRuntime : IDisposable
 
     private string ResolveConfigPath()
     {
-        if (!string.IsNullOrWhiteSpace(_options.ConfigPath)) return Path.GetFullPath(_options.ConfigPath);
+        if (!string.IsNullOrWhiteSpace(_options.ConfigPath))
+            return Path.GetFullPath(_options.ConfigPath);
         return Path.Combine(AppContext.BaseDirectory, "MediaMTX", "mediamtx-managed.yml");
     }
 

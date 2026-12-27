@@ -46,7 +46,11 @@ internal sealed class SatpaYoloPlateRecognizer : IPlateTextRecognizer
     public bool UsesLatinAlphabet { get; }
 
     public SatpaYoloPlateRecognizer(
-        string modelPath, string catalogPath, PlateOcrModelDescriptor descriptor, int intraOpThreads, float confidence,
+        string modelPath,
+        string catalogPath,
+        PlateOcrModelDescriptor descriptor,
+        int intraOpThreads,
+        float confidence,
         bool retainWeakEvidence = false)
     {
         UsesLatinAlphabet = string.Equals(descriptor.Alphabet, "latin_plate", StringComparison.OrdinalIgnoreCase);
@@ -164,8 +168,13 @@ internal sealed class SatpaYoloPlateRecognizer : IPlateTextRecognizer
         return ReadRanked(_ranked.AsSpan(0, count), _selected, _labels, UsesLatinAlphabet, _confidence, _retainWeakEvidence);
     }
 
-    internal static PlateOcrResult ReadRanked(ReadOnlySpan<CharacterBox> ranked, List<CharacterBox> selected,
-        string?[] labels, bool usesLatinAlphabet, float confidence, bool retainWeakEvidence)
+    internal static PlateOcrResult ReadRanked(
+        ReadOnlySpan<CharacterBox> ranked,
+        List<CharacterBox> selected,
+        string?[] labels,
+        bool usesLatinAlphabet,
+        float confidence,
+        bool retainWeakEvidence)
     {
         int strong = ranked.Length;
         while (strong > 0 && ranked[strong - 1].Score < confidence) strong--;
@@ -176,7 +185,10 @@ internal sealed class SatpaYoloPlateRecognizer : IPlateTextRecognizer
     }
 
     internal static PlateOcrResult SelectCharacters(
-        ReadOnlySpan<CharacterBox> ranked, List<CharacterBox> selected, string?[] labels, bool usesLatinAlphabet,
+        ReadOnlySpan<CharacterBox> ranked,
+        List<CharacterBox> selected,
+        string?[] labels,
+        bool usesLatinAlphabet,
         bool strictEvidence = false)
     {
         bool unknownGlyph = false;
@@ -204,7 +216,7 @@ internal sealed class SatpaYoloPlateRecognizer : IPlateTextRecognizer
             characters.Average(character => character.Confidence),
             characters,
             CanAcceptText: !unknownGlyph && (usesLatinAlphabet || characters.Length == PersianPlateLength))
-            { EvidenceVeto = unknownGlyph || excess };
+        { EvidenceVeto = unknownGlyph || excess };
     }
 
     private void CollectCandidates(ReadOnlySpan<float> values, Size cropSize, float cutoff)

@@ -24,7 +24,11 @@ public sealed class ServiceSettingsStore
 
     public (bool Enabled, float MinimumBoxConfidence) RejectedPlateRecording
     {
-        get { lock (_gate) return (_service.Runtime.RecordRejectedPlates, _service.Runtime.RejectedPlateMinimumBoxConfidence); }
+        get
+        {
+            lock (_gate)
+                return (_service.Runtime.RecordRejectedPlates, _service.Runtime.RejectedPlateMinimumBoxConfidence);
+        }
     }
 
     public bool RecordRejectedPlates => RejectedPlateRecording.Enabled;
@@ -55,8 +59,10 @@ public sealed class ServiceSettingsStore
             _service.Invocations ??= [];
             NormalizeTriggers(_service.Triggers);
             NormalizeInvocations(_service.Invocations);
-            if (string.IsNullOrWhiteSpace(_service.ServiceNodeId)) _service.ServiceNodeId = Guid.NewGuid().ToString("N");
-            if (string.IsNullOrWhiteSpace(_service.Security.ApiKey)) _service.Security.ApiKey = Guid.NewGuid().ToString("N");
+            if (string.IsNullOrWhiteSpace(_service.ServiceNodeId))
+                _service.ServiceNodeId = Guid.NewGuid().ToString("N");
+            if (string.IsNullOrWhiteSpace(_service.Security.ApiKey))
+                _service.Security.ApiKey = Guid.NewGuid().ToString("N");
 
             _detection = LoadFile(_paths.DetectionSettingsPath, new AppSettings());
             _detection.Cameras ??= [];

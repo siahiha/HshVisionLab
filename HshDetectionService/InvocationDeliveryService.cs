@@ -74,18 +74,8 @@ public sealed class InvocationDeliveryService : BackgroundService
         if (!ClientEventDelivery.IsNotification(envelope)) return null;
         if (definition.TriggerIds.Count > 0)
             envelope = ClientEventDelivery.Project(envelope, new ClientSubscription { TriggerIds = definition.TriggerIds }, _settings.Service.Triggers);
-        InvocationExecutionResult result;
         string target = definition.Type.Equals("Sql", StringComparison.OrdinalIgnoreCase) ? definition.Sql.CommandText : definition.Web.Url;
-        try
-        {
-            result = definition.Type.Equals("Sql", StringComparison.OrdinalIgnoreCase)
-                ? await ExecuteSqlAsync(definition, envelope, cancellationToken)
-                : await ExecuteWebAsync(definition, envelope, cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            result = new InvocationExecutionResult(false, null, null, ex.Message, null);
-        }
+        InvocationExecutionResult result = await ExecuteInvocationAsync(definition, envelope, cancellationToken);
         string method = definition.Type.Equals("Sql", StringComparison.OrdinalIgnoreCase) ? "SQL" : definition.Web.Method;
         return new InvocationTestResult(result.Success, definition.Id, definition.Name, method, target, result.ResponseStatusCode, result.ResponseBody, result.Error, result.RequestPayload);
     }
@@ -130,19 +120,9 @@ public sealed class InvocationDeliveryService : BackgroundService
         int attempt = job.AttemptCount + 1;
         _events.MarkInvocationJob(job.JobId, "Running", attempt, null, null);
         DateTime started = DateTime.UtcNow;
-        InvocationExecutionResult result;
         string method = definition.Type.Equals("Sql", StringComparison.OrdinalIgnoreCase) ? "SQL" : definition.Web.Method;
         string target = definition.Type.Equals("Sql", StringComparison.OrdinalIgnoreCase) ? definition.Sql.CommandText : definition.Web.Url;
-        try
-        {
-            result = definition.Type.Equals("Sql", StringComparison.OrdinalIgnoreCase)
-                ? await ExecuteSqlAsync(definition, envelope, cancellationToken)
-                : await ExecuteWebAsync(definition, envelope, cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            result = new InvocationExecutionResult(false, null, null, ex.Message, null);
-        }
+        InvocationExecutionResult result = await ExecuteInvocationAsync(definition, envelope, cancellationToken);
 
         _events.AddInvocationLog(new InvocationLogRecord(
             0, job.JobId, job.EventSequence, job.EventId, definition.Id, definition.Name, definition.StepOrder,
@@ -178,24 +158,46 @@ public sealed class InvocationDeliveryService : BackgroundService
         await Task.CompletedTask;
     }
 
+    private async Task<InvocationExecutionResult> ExecuteInvocationAsync(
+        InvocationDefinition definition,
+        DetectionEventEnvelope envelope,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return definition.Type.Equals("Sql", StringComparison.OrdinalIgnoreCase)
+                ? await ExecuteSqlAsync(definition, envelope, cancellationToken)
+                : await ExecuteWebAsync(definition, envelope, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            return new InvocationExecutionResult(false, null, null, ex.Message, null);
+        }
+    }
+
     private async Task<InvocationExecutionResult> ExecuteWebAsync(InvocationDefinition definition, DetectionEventEnvelope envelope, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(definition.Web.Url)) return new(false, null, null, "Web URL is empty.", null);
+        if (string.IsNullOrWhiteSpace(definition.Web.Url))
+            return new(false, null, null, "Web URL is empty.", null);
         List<ResolvedMapping> mappings = ResolveMappings(definition, envelope);
         Dictionary<string, object?> values = mappings.ToDictionary(item => item.Target, item => item.Value, StringComparer.OrdinalIgnoreCase);
         using HttpRequestMessage request = new(new HttpMethod(definition.Web.Method), definition.Web.Url);
         foreach ((string key, string value) in definition.Web.Headers) request.Headers.TryAddWithoutValidation(key, value);
         if (!definition.Web.AuthenticationType.Equals("None", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(definition.Web.AuthenticationValue))
         {
-            if (definition.Web.AuthenticationType.Equals("Bearer", StringComparison.OrdinalIgnoreCase)) request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", definition.Web.AuthenticationValue);
-            else if (definition.Web.AuthenticationType.Equals("ApiKey", StringComparison.OrdinalIgnoreCase)) request.Headers.TryAddWithoutValidation("X-Api-Key", definition.Web.AuthenticationValue);
-            else if (definition.Web.AuthenticationType.Equals("Basic", StringComparison.OrdinalIgnoreCase)) request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Basic", definition.Web.AuthenticationValue);
+            if (definition.Web.AuthenticationType.Equals("Bearer", StringComparison.OrdinalIgnoreCase))
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", definition.Web.AuthenticationValue);
+            else if (definition.Web.AuthenticationType.Equals("ApiKey", StringComparison.OrdinalIgnoreCase))
+                request.Headers.TryAddWithoutValidation("X-Api-Key", definition.Web.AuthenticationValue);
+            else if (definition.Web.AuthenticationType.Equals("Basic", StringComparison.OrdinalIgnoreCase))
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Basic", definition.Web.AuthenticationValue);
         }
 
         string payload;
         if (definition.Web.Method.Equals("GET", StringComparison.OrdinalIgnoreCase))
         {
-            if (mappings.Any(item => item.BinaryBytes is not null)) return new(false, null, null, "GET cannot carry binary fields. Use POST multipart/form-data or Base64.", null);
+            if (mappings.Any(item => item.BinaryBytes is not null))
+                return new(false, null, null, "GET cannot carry binary fields. Use POST multipart/form-data or Base64.", null);
             UriBuilder uri = new(definition.Web.Url);
             string query = string.Join("&", values.Select(item => $"{Uri.EscapeDataString(item.Key)}={Uri.EscapeDataString(ToText(item.Value))}"));
             uri.Query = string.IsNullOrWhiteSpace(uri.Query) ? query : uri.Query.TrimStart('?') + (query.Length == 0 ? string.Empty : "&" + query);
@@ -251,8 +253,10 @@ public sealed class InvocationDeliveryService : BackgroundService
 
     private async Task<InvocationExecutionResult> ExecuteSqlAsync(InvocationDefinition definition, DetectionEventEnvelope envelope, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(definition.Sql.ConnectionString)) return new(false, null, null, "SQL connection string is empty.", null);
-        if (string.IsNullOrWhiteSpace(definition.Sql.CommandText)) return new(false, null, null, "SQL command text is empty.", null);
+        if (string.IsNullOrWhiteSpace(definition.Sql.ConnectionString))
+            return new(false, null, null, "SQL connection string is empty.", null);
+        if (string.IsNullOrWhiteSpace(definition.Sql.CommandText))
+            return new(false, null, null, "SQL command text is empty.", null);
         await using DbConnection connection = definition.Sql.Provider.Equals("SqlServer", StringComparison.OrdinalIgnoreCase)
             ? new SqlConnection(definition.Sql.ConnectionString)
             : new SqliteConnection(definition.Sql.ConnectionString);
@@ -302,16 +306,26 @@ public sealed class InvocationDeliveryService : BackgroundService
             string[] parts = key.Split(':', StringSplitOptions.RemoveEmptyEntries);
             return parts.Length >= 2 ? ReadArtifactBase64(envelope, parts[1], false) : null;
         }
-        if (key.Equals("image.frame.rawBase64", StringComparison.OrdinalIgnoreCase) || key.Equals("image.fullFrame.rawBase64", StringComparison.OrdinalIgnoreCase)) return ReadArtifactBase64(envelope, "FullFrameRaw", false);
-        if (key.Equals("image.frame.base64", StringComparison.OrdinalIgnoreCase) || key.Equals("image.fullFrame.base64", StringComparison.OrdinalIgnoreCase)) return ReadArtifactBase64(envelope, "FullFrameRaw", true);
-        if (key.Equals("image.crop.plate.rawBase64", StringComparison.OrdinalIgnoreCase)) return ReadArtifactBase64(envelope, "PlateCrop", false);
-        if (key.Equals("image.crop.plate.base64", StringComparison.OrdinalIgnoreCase)) return ReadArtifactBase64(envelope, "PlateCrop", true);
-        if (key.Equals("image.crop.face.rawBase64", StringComparison.OrdinalIgnoreCase)) return ReadArtifactBase64(envelope, "DetectionCrop", false);
-        if (key.Equals("image.crop.face.base64", StringComparison.OrdinalIgnoreCase)) return ReadArtifactBase64(envelope, "DetectionCrop", true);
-        if (key.Equals("image.crop.palm.rawBase64", StringComparison.OrdinalIgnoreCase)) return ReadArtifactBase64(envelope, "PalmCrop", false);
-        if (key.Equals("image.crop.palm.base64", StringComparison.OrdinalIgnoreCase)) return ReadArtifactBase64(envelope, "PalmCrop", true);
-        if (key.Equals("image.faceAlignedCrop.rawBase64", StringComparison.OrdinalIgnoreCase)) return ReadArtifactBase64(envelope, "FaceAlignedCrop", false);
-        if (key.Equals("image.faceAlignedCrop.base64", StringComparison.OrdinalIgnoreCase)) return ReadArtifactBase64(envelope, "FaceAlignedCrop", true);
+        if (key.Equals("image.frame.rawBase64", StringComparison.OrdinalIgnoreCase) || key.Equals("image.fullFrame.rawBase64", StringComparison.OrdinalIgnoreCase))
+            return ReadArtifactBase64(envelope, "FullFrameRaw", false);
+        if (key.Equals("image.frame.base64", StringComparison.OrdinalIgnoreCase) || key.Equals("image.fullFrame.base64", StringComparison.OrdinalIgnoreCase))
+            return ReadArtifactBase64(envelope, "FullFrameRaw", true);
+        if (key.Equals("image.crop.plate.rawBase64", StringComparison.OrdinalIgnoreCase))
+            return ReadArtifactBase64(envelope, "PlateCrop", false);
+        if (key.Equals("image.crop.plate.base64", StringComparison.OrdinalIgnoreCase))
+            return ReadArtifactBase64(envelope, "PlateCrop", true);
+        if (key.Equals("image.crop.face.rawBase64", StringComparison.OrdinalIgnoreCase))
+            return ReadArtifactBase64(envelope, "DetectionCrop", false);
+        if (key.Equals("image.crop.face.base64", StringComparison.OrdinalIgnoreCase))
+            return ReadArtifactBase64(envelope, "DetectionCrop", true);
+        if (key.Equals("image.crop.palm.rawBase64", StringComparison.OrdinalIgnoreCase))
+            return ReadArtifactBase64(envelope, "PalmCrop", false);
+        if (key.Equals("image.crop.palm.base64", StringComparison.OrdinalIgnoreCase))
+            return ReadArtifactBase64(envelope, "PalmCrop", true);
+        if (key.Equals("image.faceAlignedCrop.rawBase64", StringComparison.OrdinalIgnoreCase))
+            return ReadArtifactBase64(envelope, "FaceAlignedCrop", false);
+        if (key.Equals("image.faceAlignedCrop.base64", StringComparison.OrdinalIgnoreCase))
+            return ReadArtifactBase64(envelope, "FaceAlignedCrop", true);
         if (key.StartsWith("event.", StringComparison.OrdinalIgnoreCase)) key = key[6..];
         JsonNode? root = JsonSerializer.SerializeToNode(envelope, ServiceJson.Options);
         JsonNode? current = root;
@@ -320,7 +334,8 @@ public sealed class InvocationDeliveryService : BackgroundService
             if (current is not JsonObject objectNode) return null;
             current = objectNode.FirstOrDefault(item => item.Key.Equals(part, StringComparison.OrdinalIgnoreCase)).Value;
         }
-        if (current is JsonValue valueNode && valueNode.TryGetValue<object>(out object? value)) return value;
+        if (current is JsonValue valueNode && valueNode.TryGetValue<object>(out object? value))
+            return value;
         return current;
     }
 
@@ -329,12 +344,18 @@ public sealed class InvocationDeliveryService : BackgroundService
         contentType = "application/octet-stream";
         string key = source.Trim();
         string? type = null;
-        if (key.StartsWith("artifact:", StringComparison.OrdinalIgnoreCase)) type = key.Split(':', StringSplitOptions.RemoveEmptyEntries).ElementAtOrDefault(1);
-        else if (key.Equals("image.frame", StringComparison.OrdinalIgnoreCase) || key.Equals("image.fullFrame", StringComparison.OrdinalIgnoreCase)) type = "FullFrameRaw";
-        else if (key.Equals("image.crop.plate", StringComparison.OrdinalIgnoreCase)) type = "PlateCrop";
-        else if (key.Equals("image.crop.face", StringComparison.OrdinalIgnoreCase)) type = "DetectionCrop";
-        else if (key.Equals("image.crop.palm", StringComparison.OrdinalIgnoreCase)) type = "PalmCrop";
-        else if (key.Equals("image.faceAlignedCrop", StringComparison.OrdinalIgnoreCase)) type = "FaceAlignedCrop";
+        if (key.StartsWith("artifact:", StringComparison.OrdinalIgnoreCase))
+            type = key.Split(':', StringSplitOptions.RemoveEmptyEntries).ElementAtOrDefault(1);
+        else if (key.Equals("image.frame", StringComparison.OrdinalIgnoreCase) || key.Equals("image.fullFrame", StringComparison.OrdinalIgnoreCase))
+            type = "FullFrameRaw";
+        else if (key.Equals("image.crop.plate", StringComparison.OrdinalIgnoreCase))
+            type = "PlateCrop";
+        else if (key.Equals("image.crop.face", StringComparison.OrdinalIgnoreCase))
+            type = "DetectionCrop";
+        else if (key.Equals("image.crop.palm", StringComparison.OrdinalIgnoreCase))
+            type = "PalmCrop";
+        else if (key.Equals("image.faceAlignedCrop", StringComparison.OrdinalIgnoreCase))
+            type = "FaceAlignedCrop";
         if (type is null) return null;
         EventArtifactDescriptor? artifact = envelope.Artifacts.FirstOrDefault(item => item.Type.Equals(type, StringComparison.OrdinalIgnoreCase));
         if (artifact is null) return null;
@@ -373,21 +394,25 @@ public sealed class InvocationDeliveryService : BackgroundService
     {
         if (!ClientEventDelivery.IsNotification(envelope)) return false;
         string cameraId = envelope.Source["cameraId"]?.GetValue<string>() ?? string.Empty;
-        if (definition.CameraIds.Count > 0 && !definition.CameraIds.Any(item => item.Equals(cameraId, StringComparison.OrdinalIgnoreCase))) return false;
-        if (definition.EventTypes.Count > 0 && !definition.EventTypes.Any(item => item.Equals(envelope.EventType, StringComparison.OrdinalIgnoreCase))) return false;
+        if (definition.CameraIds.Count > 0 && !definition.CameraIds.Any(item => item.Equals(cameraId, StringComparison.OrdinalIgnoreCase)))
+            return false;
+        if (definition.EventTypes.Count > 0 && !definition.EventTypes.Any(item => item.Equals(envelope.EventType, StringComparison.OrdinalIgnoreCase)))
+            return false;
         bool triggered = envelope.Trigger["matched"]?.GetValue<bool>() ?? false;
         if (definition.Triggered.HasValue && definition.Triggered.Value != triggered) return false;
         if (definition.TriggerIds.Count > 0)
         {
             JsonArray? ids = envelope.Trigger["matchingTriggerIds"] as JsonArray;
-            if (ids is null || !definition.TriggerIds.Any(expected => ids.Any(value => value?.GetValue<string>()?.Equals(expected, StringComparison.OrdinalIgnoreCase) == true))) return false;
+            if (ids is null || !definition.TriggerIds.Any(expected => ids.Any(value => value?.GetValue<string>()?.Equals(expected, StringComparison.OrdinalIgnoreCase) == true)))
+                return false;
         }
         if (definition.MinimumConfidence.HasValue)
         {
             double confidence = envelope.Components.Values.Select(component => component["confidence"]?.GetValue<double>() ?? 0).DefaultIfEmpty(0).Max();
             if (confidence < definition.MinimumConfidence.Value) return false;
         }
-        if (!string.IsNullOrWhiteSpace(definition.PlateTextEquals) && !string.Equals(envelope.Components["plate"]?["plateText"]?.GetValue<string>(), definition.PlateTextEquals, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!string.IsNullOrWhiteSpace(definition.PlateTextEquals) && !string.Equals(envelope.Components["plate"]?["plateText"]?.GetValue<string>(), definition.PlateTextEquals, StringComparison.OrdinalIgnoreCase))
+            return false;
         return true;
     }
 
@@ -398,7 +423,8 @@ public sealed class InvocationDeliveryService : BackgroundService
         JsonObject current = root;
         for (int index = 0; index < parts.Length - 1; index++)
         {
-            if (current[parts[index]] is not JsonObject child) current[parts[index]] = child = new JsonObject();
+            if (current[parts[index]] is not JsonObject child)
+                current[parts[index]] = child = new JsonObject();
             current = child;
         }
         current[parts[^1]] = JsonSerializer.SerializeToNode(value, ServiceJson.Options);

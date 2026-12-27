@@ -1,6 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Nodes;
-using System.Collections.Concurrent;
 using System.Drawing;
 using HshDetectionEngin;
 using HshDetectionEngin.Face;
@@ -8,7 +6,6 @@ using HshDetectionEngin.Identity;
 using HshDetectionEngin.Palm;
 using HshDetectionEngin.Plate;
 using Microsoft.AspNetCore.Http.HttpResults;
-using Microsoft.AspNetCore.SignalR;
 
 namespace HshDetectionService;
 
@@ -25,7 +22,8 @@ public static class ServiceApi
             ? Results.Ok(new { status = "ready", license = host.License.Message })
             : Results.Json(new { status = "not_ready", error = host.ReadinessError ?? host.License.Message }, statusCode: StatusCodes.Status503ServiceUnavailable));
 
-        app.MapGet("/api/v1/service/status", (DetectionRuntimeHost host, ServiceSettingsStore store) => {
+        app.MapGet("/api/v1/service/status", (DetectionRuntimeHost host, ServiceSettingsStore store) =>
+        {
             var r = Results.Ok(new
             {
                 ready = host.IsReady && host.License.IsValid,
@@ -146,7 +144,8 @@ public static class ServiceApi
             {
                 long expectedRevision = request.Revision;
                 bool applyCameraSettings = request.Detection is not null;
-                if (request.Detection is not null) store.SaveDetection(request.Detection, expectedRevision);
+                if (request.Detection is not null)
+                    store.SaveDetection(request.Detection, expectedRevision);
                 if (request.Service is not null)
                 {
                     var previous = store.Service;
@@ -154,7 +153,8 @@ public static class ServiceApi
                     applyCameraSettings |= previous.Runtime.AutoStartCameras != request.Service.Runtime.AutoStartCameras ||
                         previous.Runtime.PreviewFps != request.Service.Runtime.PreviewFps;
                 }
-                if (applyCameraSettings) host.ApplyDetectionSettings(store.Detection, store.Service.Runtime.AutoStartCameras);
+                if (applyCameraSettings)
+                    host.ApplyDetectionSettings(store.Detection, store.Service.Runtime.AutoStartCameras);
                 return Results.Ok(new ServiceOperationResult(true, "Settings applied.", store.Service.Revision));
             }
             catch (ConfigurationConflictException ex)
@@ -175,7 +175,8 @@ public static class ServiceApi
         {
             definition.Id = string.IsNullOrWhiteSpace(definition.Id) ? Guid.NewGuid().ToString("N") : definition.Id;
             ServiceSettingsDocument settings = store.Service;
-            if (settings.Invocations.Any(item => item.Id.Equals(definition.Id, StringComparison.OrdinalIgnoreCase))) return Results.Conflict(new { code = "duplicate_invocation_id" });
+            if (settings.Invocations.Any(item => item.Id.Equals(definition.Id, StringComparison.OrdinalIgnoreCase)))
+                return Results.Conflict(new { code = "duplicate_invocation_id" });
             settings.Invocations.Add(definition);
             store.SaveService(settings, store.Service.Revision);
             return Results.Ok(definition);
@@ -194,7 +195,8 @@ public static class ServiceApi
         app.MapDelete("/api/v1/invocations/{invocationId}", (string invocationId, ServiceSettingsStore store) =>
         {
             ServiceSettingsDocument settings = store.Service;
-            if (settings.Invocations.RemoveAll(item => item.Id.Equals(invocationId, StringComparison.OrdinalIgnoreCase)) == 0) return Results.NotFound();
+            if (settings.Invocations.RemoveAll(item => item.Id.Equals(invocationId, StringComparison.OrdinalIgnoreCase)) == 0)
+                return Results.NotFound();
             store.SaveService(settings, store.Service.Revision);
             return Results.NoContent();
         });
@@ -202,7 +204,8 @@ public static class ServiceApi
         app.MapPost("/api/v1/invocations/{invocationId}/test", async (string invocationId, EventStore events, InvocationDeliveryService delivery, CancellationToken cancellationToken) =>
         {
             DetectionEventEnvelope? latest = events.ReadLatestScenario();
-            if (latest is null) return Results.NotFound(new { code = "no_detection_events", message = "No detection event is available for testing." });
+            if (latest is null)
+                return Results.NotFound(new { code = "no_detection_events", message = "No detection event is available for testing." });
             InvocationTestResult? result = await delivery.TestLatestAsync(invocationId, latest, cancellationToken);
             return result is null ? Results.NotFound() : Results.Ok(new { latestEventId = latest.EventId, latestSequence = latest.Sequence, result });
         });
@@ -221,9 +224,11 @@ public static class ServiceApi
             {
                 camera.EnsureProcessingDefaults();
                 if (string.IsNullOrWhiteSpace(camera.Id)) errors.Add("Camera id is required.");
-                if (string.IsNullOrWhiteSpace(camera.SourceUrl)) errors.Add($"Camera '{camera.Name}' source is empty.");
+                if (string.IsNullOrWhiteSpace(camera.SourceUrl))
+                    errors.Add($"Camera '{camera.Name}' source is empty.");
                 foreach (NamedRoi roi in camera.Rois)
-                    if (roi.Points.Count is > 0 and < 3) errors.Add($"Camera '{camera.Name}' ROI '{roi.Name}' has fewer than three points.");
+                    if (roi.Points.Count is > 0 and < 3)
+                        errors.Add($"Camera '{camera.Name}' ROI '{roi.Name}' has fewer than three points.");
             }
             return Results.Ok(new { valid = errors.Count == 0, errors, modules = host.ProcessingModules.Descriptors });
         });
@@ -248,9 +253,11 @@ public static class ServiceApi
 
         app.MapPut("/api/v1/cameras/{cameraId}", (string cameraId, CameraSettings settings, ServiceSettingsStore store, DetectionRuntimeHost host) =>
         {
-            if (!cameraId.Equals(settings.Id, StringComparison.OrdinalIgnoreCase)) settings.Id = cameraId;
+            if (!cameraId.Equals(settings.Id, StringComparison.OrdinalIgnoreCase))
+                settings.Id = cameraId;
             AppSettings all = store.Detection;
-            if (!all.Cameras.Any(camera => camera.Id.Equals(cameraId, StringComparison.OrdinalIgnoreCase))) return Results.NotFound();
+            if (!all.Cameras.Any(camera => camera.Id.Equals(cameraId, StringComparison.OrdinalIgnoreCase)))
+                return Results.NotFound();
             all.Cameras.RemoveAll(camera => camera.Id.Equals(cameraId, StringComparison.OrdinalIgnoreCase));
             all.Cameras.Add(settings);
             store.SaveDetection(all, store.Service.Revision);
@@ -261,7 +268,8 @@ public static class ServiceApi
         app.MapDelete("/api/v1/cameras/{cameraId}", (string cameraId, ServiceSettingsStore store, DetectionRuntimeHost host) =>
         {
             AppSettings all = store.Detection;
-            if (all.Cameras.RemoveAll(camera => camera.Id.Equals(cameraId, StringComparison.OrdinalIgnoreCase)) == 0) return Results.NotFound();
+            if (all.Cameras.RemoveAll(camera => camera.Id.Equals(cameraId, StringComparison.OrdinalIgnoreCase)) == 0)
+                return Results.NotFound();
             store.SaveDetection(all, store.Service.Revision);
             host.ApplyDetectionSettings(all, store.Service.Runtime.AutoStartCameras);
             return Results.NoContent();
@@ -326,7 +334,8 @@ public static class ServiceApi
         {
             AppSettings all = store.Detection;
             CameraSettings? camera = all.Cameras.FirstOrDefault(item => item.Id.Equals(cameraId, StringComparison.OrdinalIgnoreCase));
-            if (camera is null || camera.Rois.RemoveAll(item => item.Id.Equals(roiId, StringComparison.OrdinalIgnoreCase)) == 0) return Results.NotFound();
+            if (camera is null || camera.Rois.RemoveAll(item => item.Id.Equals(roiId, StringComparison.OrdinalIgnoreCase)) == 0)
+                return Results.NotFound();
             store.SaveDetection(all, store.Service.Revision);
             host.ApplyDetectionSettings(all, store.Service.Runtime.AutoStartCameras);
             return Results.NoContent();
@@ -345,14 +354,24 @@ public static class ServiceApi
             return Results.Created($"/api/v1/cameras/{cameraId}/rois/{roiId}/tasks/{task.Id}", task);
         });
 
-        app.MapPut("/api/v1/cameras/{cameraId}/rois/{roiId}/tasks/{taskId}", (string cameraId, string roiId, string taskId, CameraProcessingSettings task, ServiceSettingsStore store, DetectionRuntimeHost host) =>
+        app.MapPut("/api/v1/cameras/{cameraId}/rois/{roiId}/tasks/{taskId}", (
+            string cameraId,
+            string roiId,
+            string taskId,
+            CameraProcessingSettings task,
+            ServiceSettingsStore store,
+            DetectionRuntimeHost host) =>
         {
             AppSettings all = store.Detection;
             CameraProcessingSettings? existing = all.DetectionTask(cameraId, roiId, taskId);
             if (existing is null) return Results.NotFound();
             task.Id = taskId;
-            existing.Type = task.Type; existing.Name = task.Name; existing.Enabled = task.Enabled;
-            existing.MaxFps = task.MaxFps; existing.Threads = task.Threads; existing.Options = task.Options;
+            existing.Type = task.Type;
+            existing.Name = task.Name;
+            existing.Enabled = task.Enabled;
+            existing.MaxFps = task.MaxFps;
+            existing.Threads = task.Threads;
+            existing.Options = task.Options;
             store.SaveDetection(all, store.Service.Revision);
             host.ApplyDetectionSettings(all, store.Service.Runtime.AutoStartCameras);
             return Results.Ok(existing);
@@ -363,7 +382,8 @@ public static class ServiceApi
             AppSettings all = store.Detection;
             NamedRoi? roi = all.Cameras.FirstOrDefault(item => item.Id.Equals(cameraId, StringComparison.OrdinalIgnoreCase))?.Rois
                 .FirstOrDefault(item => item.Id.Equals(roiId, StringComparison.OrdinalIgnoreCase));
-            if (roi is null || roi.Processing.RemoveAll(item => item.Id.Equals(taskId, StringComparison.OrdinalIgnoreCase)) == 0) return Results.NotFound();
+            if (roi is null || roi.Processing.RemoveAll(item => item.Id.Equals(taskId, StringComparison.OrdinalIgnoreCase)) == 0)
+                return Results.NotFound();
             store.SaveDetection(all, store.Service.Revision);
             host.ApplyDetectionSettings(all, store.Service.Runtime.AutoStartCameras);
             return Results.NoContent();
@@ -411,9 +431,15 @@ public static class ServiceApi
             return Results.Ok(camera.GetLiveOverlaySnapshot());
         });
 
-        app.MapPost("/api/v1/streams/{cameraId}/webrtc/offer", async (string cameraId, WebRtcOfferRequest request, DetectionRuntimeHost host, WebRtcGateway gateway, CancellationToken cancellationToken) =>
+        app.MapPost("/api/v1/streams/{cameraId}/webrtc/offer", async (
+            string cameraId,
+            WebRtcOfferRequest request,
+            DetectionRuntimeHost host,
+            WebRtcGateway gateway,
+            CancellationToken cancellationToken) =>
         {
-            if (!host.TryGetCamera(cameraId, out Camera? camera) || camera is null) return Results.NotFound(new { error = "Camera was not found." });
+            if (!host.TryGetCamera(cameraId, out Camera? camera) || camera is null)
+                return Results.NotFound(new { error = "Camera was not found." });
             if (!camera.Settings.Enabled || !camera.IsRunning)
                 return Results.Conflict(new { error = "Camera is not running." });
             try
@@ -439,13 +465,20 @@ public static class ServiceApi
             gateway.UpdateSessionDemand(sessionId, request.MaxWidth, request.MaxHeight) ? Results.NoContent() : Results.NotFound());
 
         app.MapMethods("/api/v1/streams/{cameraId}/webrtc/whep/{viewerId}", ["OPTIONS", "POST", "PATCH", "DELETE"],
-            (HttpContext context, string cameraId, string viewerId, ServiceSettingsStore store, MediaMtxWebRtcProxy proxy, CancellationToken cancellationToken)
+            (
+                HttpContext context,
+                string cameraId,
+                string viewerId,
+                ServiceSettingsStore store,
+                MediaMtxWebRtcProxy proxy,
+                CancellationToken cancellationToken)
                 => proxy.HandleAsync(context, cameraId, viewerId, store, cancellationToken));
 
         app.MapGet("/api/v1/face/people", (DetectionRuntimeHost host) => Results.Ok(host.FaceDatabase.Identities));
         app.MapPost("/api/v1/face/people", (CreatePersonRequest request, DetectionRuntimeHost host) =>
         {
-            if (string.IsNullOrWhiteSpace(request.Name)) return Results.BadRequest(new { error = "Name is required." });
+            if (string.IsNullOrWhiteSpace(request.Name))
+                return Results.BadRequest(new { error = "Name is required." });
             try
             {
                 FaceIdentity person = host.FaceDatabase.CreatePerson(request.Name);
@@ -464,7 +497,8 @@ public static class ServiceApi
 
         app.MapPatch("/api/v1/face/people/{personId}", (string personId, RenamePersonRequest request, DetectionRuntimeHost host) =>
         {
-            if (string.IsNullOrWhiteSpace(request.Name)) return Results.BadRequest(new { error = "Name is required." });
+            if (string.IsNullOrWhiteSpace(request.Name))
+                return Results.BadRequest(new { error = "Name is required." });
             FaceIdentity? person = host.FaceDatabase.Identities.FirstOrDefault(item => item.Id == personId);
             if (person is null) return Results.NotFound();
             string normalizedName = request.Name.Trim();
@@ -510,12 +544,18 @@ public static class ServiceApi
             host.FaceDatabase.RemoveSample(sampleId) ? Results.NoContent() : Results.NotFound());
         app.MapPost("/api/v1/face/samples/{sampleId}/move", (string sampleId, MoveSampleRequest request, DetectionRuntimeHost host) =>
         {
-            try { return host.FaceDatabase.MoveSample(sampleId, request.TargetPersonId) ? Results.Ok() : Results.NotFound(); }
+            try
+            {
+                return host.FaceDatabase.MoveSample(sampleId, request.TargetPersonId) ? Results.Ok() : Results.NotFound();
+            }
             catch (InvalidOperationException ex) { return Results.Conflict(new { error = ex.Message }); }
         });
         app.MapPost("/api/v1/face/people/{targetPersonId}/merge/{sourcePersonId}", (string targetPersonId, string sourcePersonId, DetectionRuntimeHost host) =>
         {
-            try { return host.FaceDatabase.MergePeople(targetPersonId, sourcePersonId) ? Results.Ok() : Results.NotFound(); }
+            try
+            {
+                return host.FaceDatabase.MergePeople(targetPersonId, sourcePersonId) ? Results.Ok() : Results.NotFound();
+            }
             catch (InvalidOperationException ex) { return Results.Conflict(new { error = ex.Message }); }
         });
         app.MapGet("/api/v1/face/similar", (float? minimumSimilarity, bool? onlyDifferentPeople, DetectionRuntimeHost host) =>
@@ -563,7 +603,8 @@ public static class ServiceApi
         {
             IFormCollection form = await request.ReadFormAsync(cancellationToken);
             IFormFile? file = form.Files.FirstOrDefault();
-            if (file is null || file.Length == 0) return Results.BadRequest(new { error = "An image file is required." });
+            if (file is null || file.Length == 0)
+                return Results.BadRequest(new { error = "An image file is required." });
             string? personId = form["personId"].FirstOrDefault();
             string? personName = form["personName"].FirstOrDefault();
             await using var stream = new MemoryStream();
@@ -576,7 +617,8 @@ public static class ServiceApi
             Results.Ok(host.IdentityDatabase.GetPlates(personId)));
         app.MapPost("/api/v1/identity/people/{personId}/plates", (string personId, AddPlateRequest request, DetectionRuntimeHost host) =>
         {
-            if (string.IsNullOrWhiteSpace(request.PlateText)) return Results.BadRequest(new { error = "Plate text is required." });
+            if (string.IsNullOrWhiteSpace(request.PlateText))
+                return Results.BadRequest(new { error = "Plate text is required." });
             try
             {
                 PersonPlateRecord plate = host.IdentityDatabase.AddPlate(personId, request.PlateText, request.IsPrimary, request.Notes);
@@ -584,7 +626,10 @@ public static class ServiceApi
             }
             catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
             catch (InvalidOperationException ex) { return Results.Conflict(new { error = ex.Message }); }
-            catch (Microsoft.Data.Sqlite.SqliteException ex) { return Results.Conflict(new { error = ex.Message }); }
+            catch (Microsoft.Data.Sqlite.SqliteException ex)
+            {
+                return Results.Conflict(new { error = ex.Message });
+            }
         });
         app.MapDelete("/api/v1/identity/plates/{plateId}", (string plateId, DetectionRuntimeHost host) =>
             host.IdentityDatabase.RemovePlate(plateId) ? Results.NoContent() : Results.NotFound());
@@ -593,7 +638,8 @@ public static class ServiceApi
         {
             IFormCollection form = await request.ReadFormAsync(cancellationToken);
             IFormFile? file = form.Files.FirstOrDefault();
-            if (file is null || file.Length == 0) return Results.BadRequest(new { error = "An image file is required." });
+            if (file is null || file.Length == 0)
+                return Results.BadRequest(new { error = "An image file is required." });
             await using var stream = new MemoryStream();
             await file.CopyToAsync(stream, cancellationToken);
             FaceSample sample = await host.EnrollFaceSampleAsync(personId, null, stream.ToArray(), file.FileName, cancellationToken);
@@ -627,7 +673,8 @@ public static class ServiceApi
         app.MapDelete("/api/v1/triggers/{triggerId}", (string triggerId, ServiceSettingsStore store) =>
         {
             ServiceSettingsDocument settings = store.Service;
-            if (settings.Triggers.RemoveAll(item => item.Id.Equals(triggerId, StringComparison.OrdinalIgnoreCase)) == 0) return Results.NotFound();
+            if (settings.Triggers.RemoveAll(item => item.Id.Equals(triggerId, StringComparison.OrdinalIgnoreCase)) == 0)
+                return Results.NotFound();
             store.SaveService(settings, settings.Revision);
             return Results.NoContent();
         });
@@ -659,7 +706,33 @@ public static class ServiceApi
 
     public static void MapEventHistory(WebApplication app)
     {
-        app.MapGet("/api/v1/events", (long? afterSequence, int? limit, string? cameraId, string? scenario, string? recordKind, string? scenarioId, string? triggerId, string? taskId, DateTime? fromUtc, DateTime? toUtc, string? clientMode, bool? faceRequired, bool? plateRequired, bool? palmRequired, bool? includeFace, bool? includePlate, bool? includePalm, bool? includeUnknownFace, bool? includeUnknownPalm, int? windowMs, int? clientCooldownSeconds, string? clientCameraIds, string? clientRoiIds, string? clientProfiles, EventStore events, ServiceSettingsStore settings) =>
+        app.MapGet("/api/v1/events", (
+            long? afterSequence,
+            int? limit,
+            string? cameraId,
+            string? scenario,
+            string? recordKind,
+            string? scenarioId,
+            string? triggerId,
+            string? taskId,
+            DateTime? fromUtc,
+            DateTime? toUtc,
+            string? clientMode,
+            bool? faceRequired,
+            bool? plateRequired,
+            bool? palmRequired,
+            bool? includeFace,
+            bool? includePlate,
+            bool? includePalm,
+            bool? includeUnknownFace,
+            bool? includeUnknownPalm,
+            int? windowMs,
+            int? clientCooldownSeconds,
+            string? clientCameraIds,
+            string? clientRoiIds,
+            string? clientProfiles,
+            EventStore events,
+            ServiceSettingsStore settings) =>
         {
             var historyFilter = new EventHistoryFilter(scenarioId, triggerId, taskId);
             int requestedLimit = Math.Clamp(limit ?? 200, 1, 2000);
@@ -669,7 +742,8 @@ public static class ServiceApi
                 try
                 {
                     List<ClientSubscriptionProfile>? profiles = JsonSerializer.Deserialize<List<ClientSubscriptionProfile>>(clientProfiles, ServiceJson.Options);
-                    if (profiles is { Count: > 0 }) subscription = new ClientSubscription { Profiles = profiles }.Normalize();
+                    if (profiles is { Count: > 0 })
+                        subscription = new ClientSubscription { Profiles = profiles }.Normalize();
                 }
                 catch (JsonException) { /* fall back to the legacy single subscription shape */ }
             }
@@ -735,10 +809,13 @@ public static class ServiceApi
                     beforeSequence = page[^1].Sequence;
                     foreach (DetectionEventEnvelope item in page)
                     {
-                        if (!string.IsNullOrWhiteSpace(cameraId) && !string.Equals(item.Source["cameraId"]?.GetValue<string>(), cameraId, StringComparison.OrdinalIgnoreCase)) continue;
-                        if (!string.IsNullOrWhiteSpace(scenario) && !string.Equals(item.Scenario, scenario, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!string.IsNullOrWhiteSpace(cameraId) && !string.Equals(item.Source["cameraId"]?.GetValue<string>(), cameraId, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        if (!string.IsNullOrWhiteSpace(scenario) && !string.Equals(item.Scenario, scenario, StringComparison.OrdinalIgnoreCase))
+                            continue;
                         if (item.OccurredAtUtc < from || item.OccurredAtUtc > to) continue;
-                        if (subscription is not null && (!DetectionHub.Matches(item, subscription) || !DetectionHub.PassesHistoryCooldown(clientHistory, item, subscription))) continue;
+                        if (subscription is not null && (!DetectionHub.Matches(item, subscription) || !DetectionHub.PassesHistoryCooldown(clientHistory, item, subscription)))
+                            continue;
                         matched.Add(subscription is null ? item : ClientEventDelivery.Project(item, subscription, settings.Service.Triggers));
                         if (matched.Count >= requestedLimit) break;
                     }
@@ -755,10 +832,13 @@ public static class ServiceApi
                 cursor = page[^1].Sequence;
                 foreach (DetectionEventEnvelope item in page)
                 {
-                    if (!string.IsNullOrWhiteSpace(cameraId) && !string.Equals(item.Source["cameraId"]?.GetValue<string>(), cameraId, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (!string.IsNullOrWhiteSpace(scenario) && !string.Equals(item.Scenario, scenario, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!string.IsNullOrWhiteSpace(cameraId) && !string.Equals(item.Source["cameraId"]?.GetValue<string>(), cameraId, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (!string.IsNullOrWhiteSpace(scenario) && !string.Equals(item.Scenario, scenario, StringComparison.OrdinalIgnoreCase))
+                        continue;
                     if (item.OccurredAtUtc < from || item.OccurredAtUtc > to) continue;
-                    if (subscription is not null && (!DetectionHub.Matches(item, subscription) || !DetectionHub.PassesHistoryCooldown(clientHistory, item, subscription))) continue;
+                    if (subscription is not null && (!DetectionHub.Matches(item, subscription) || !DetectionHub.PassesHistoryCooldown(clientHistory, item, subscription)))
+                        continue;
                     matched.Add(subscription is null ? item : ClientEventDelivery.Project(item, subscription, settings.Service.Triggers));
                     if (matched.Count >= requestedLimit) break;
                 }
@@ -785,7 +865,16 @@ public static class ServiceApi
         app.MapPost("/api/v1/event-deletions/{id}/cancel", (string id, EventDeletionService deletions) =>
             deletions.Cancel(id) is { } status ? Results.Ok(status) : Results.NotFound());
 
-        app.MapDelete("/api/v1/events", async (string? fromUtc, string? toUtc, string? recordKind, string? scenario, string? scenarioId, string? triggerId, string? taskId, EventDeletionService deletions, CancellationToken cancellationToken) =>
+        app.MapDelete("/api/v1/events", async (
+            string? fromUtc,
+            string? toUtc,
+            string? recordKind,
+            string? scenario,
+            string? scenarioId,
+            string? triggerId,
+            string? taskId,
+            EventDeletionService deletions,
+            CancellationToken cancellationToken) =>
         {
             if (!TryParseUtc(fromUtc, out DateTime? from) || !TryParseUtc(toUtc, out DateTime? to))
                 return Results.BadRequest(new { error = "fromUtc and toUtc must be valid ISO-8601 timestamps." });
@@ -849,257 +938,5 @@ public static class ServiceApi
             return false;
         result = parsed.UtcDateTime;
         return true;
-    }
-}
-
-public sealed record ConfigurationUpdateRequest(long Revision, AppSettings? Detection, ServiceSettingsDocument? Service);
-public sealed record CreatePersonRequest(string Name);
-public sealed record RenamePersonRequest(string Name);
-public sealed record BulkDeletePeopleRequest(IReadOnlyList<string> PersonIds);
-public sealed record MoveSampleRequest(string TargetPersonId);
-public sealed record AddPlateRequest(string PlateText, bool IsPrimary = false, string? Notes = null);
-public sealed record PalmPersonSummary(string PersonId, int SampleCount);
-public sealed record WebRtcOfferRequest(string Type, string Sdp, int? MaxWidth = null, int? MaxHeight = null);
-public sealed record WebRtcSessionDemandRequest(int? MaxWidth = null, int? MaxHeight = null);
-
-internal static class AppSettingsApiExtensions
-{
-    public static CameraProcessingSettings? DetectionTask(this AppSettings settings, string cameraId, string roiId, string taskId)
-        => settings.Cameras.FirstOrDefault(item => item.Id.Equals(cameraId, StringComparison.OrdinalIgnoreCase))?.Rois
-            .FirstOrDefault(item => item.Id.Equals(roiId, StringComparison.OrdinalIgnoreCase))?.Processing
-            .FirstOrDefault(item => item.Id.Equals(taskId, StringComparison.OrdinalIgnoreCase));
-}
-
-public enum EventAudience { All, History, Artifacts, Notifications, RejectedPlate }
-
-public sealed class DetectionHub : Hub
-{
-    public const string LiveGroup = "detection-live";
-    private static readonly SemaphoreSlim ReplayGate = new(1, 1);
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, ClientSubscription> Subscriptions = new(StringComparer.Ordinal);
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Concurrent.ConcurrentDictionary<string, DateTime>> LastDelivered = new(StringComparer.Ordinal);
-    private readonly EventStore _events;
-    private readonly ServiceSettingsStore _settings;
-    private static readonly ConcurrentDictionary<string, bool> HistoryConnections = new(StringComparer.Ordinal);
-
-    public DetectionHub(EventStore events, ServiceSettingsStore settings) { _events = events; _settings = settings; }
-
-    public override Task OnConnectedAsync()
-    {
-        Subscriptions[Context.ConnectionId] = new ClientSubscription();
-        LastDelivered[Context.ConnectionId] = new System.Collections.Concurrent.ConcurrentDictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
-        return base.OnConnectedAsync();
-    }
-
-    public override Task OnDisconnectedAsync(Exception? exception)
-    {
-        Subscriptions.TryRemove(Context.ConnectionId, out _);
-        HistoryConnections.TryRemove(Context.ConnectionId, out _);
-        LastDelivered.TryRemove(Context.ConnectionId, out _);
-        return base.OnDisconnectedAsync(exception);
-    }
-
-    public Task Subscribe(long lastSequence = 0, ClientSubscription? subscription = null) =>
-        SubscribeCore(lastSequence, subscription, false);
-
-    // Management history is explicitly separate from client notifications.
-    public Task SubscribeHistory(long lastSequence = 0) => SubscribeCore(lastSequence, null, true);
-
-    private async Task SubscribeCore(long lastSequence, ClientSubscription? subscription, bool history)
-    {
-        HistoryConnections[Context.ConnectionId] = history;
-        Subscriptions[Context.ConnectionId] = (subscription ?? new ClientSubscription()).Normalize();
-        await ReplayGate.WaitAsync(Context.ConnectionAborted);
-        try
-        {
-            long? oldest = _events.OldestSequence();
-            if (oldest is long first && lastSequence < first - 1)
-            {
-                await Clients.Caller.SendAsync("cursorExpired", new { requestedAfter = lastSequence, availableFrom = first, requiresResync = true }, Context.ConnectionAborted);
-                await Groups.RemoveFromGroupAsync(Context.ConnectionId, LiveGroup);
-                return;
-            }
-
-            long watermark = _events.CurrentSequence(readyForNotifications: !history);
-            IReadOnlyList<TriggerDefinition> triggers = _settings.Service.Triggers;
-            await Clients.Caller.SendAsync("replayStarted", new { requestedAfter = lastSequence, watermark }, Context.ConnectionAborted);
-            long cursor = lastSequence;
-            while (cursor < watermark)
-            {
-                IReadOnlyList<DetectionEventEnvelope> batch = _events.ReadAfter(cursor, 500, watermark, scenariosOnly: !history);
-                if (batch.Count == 0) break;
-                foreach (DetectionEventEnvelope item in batch)
-                {
-                    if (history)
-                        await Clients.Caller.SendAsync("history", item, Context.ConnectionAborted);
-                    else if (Matches(item, Subscriptions[Context.ConnectionId]) &&
-                        PassesCooldown(Context.ConnectionId, item, Subscriptions[Context.ConnectionId]))
-                        await Clients.Caller.SendAsync("detection", ClientEventDelivery.Project(item, Subscriptions[Context.ConnectionId], triggers), Context.ConnectionAborted);
-                    cursor = item.Sequence;
-                }
-            }
-            await Clients.Caller.SendAsync("replayCompleted", new { lastSequence = watermark, watermark }, Context.ConnectionAborted);
-        }
-        finally { ReplayGate.Release(); }
-    }
-
-    public static async Task PublishAsync(IHubContext<DetectionHub> hub, DetectionEventEnvelope item, CancellationToken cancellationToken,
-        IReadOnlyList<TriggerDefinition>? triggers = null, EventAudience audience = EventAudience.All, EventStore? releaseForReplay = null)
-    {
-        await ReplayGate.WaitAsync(cancellationToken);
-        try
-        {
-            foreach ((string connectionId, ClientSubscription subscription) in Subscriptions.ToArray())
-            {
-                if (HistoryConnections.TryGetValue(connectionId, out bool history) && history)
-                {
-                    if (audience == EventAudience.RejectedPlate)
-                        await hub.Clients.Client(connectionId).SendAsync("rejectedPlate", item, cancellationToken);
-                    else if (audience == EventAudience.Artifacts)
-                        await hub.Clients.Client(connectionId).SendAsync("historyArtifacts", new { eventId = item.EventId, sequence = item.Sequence, artifacts = item.Artifacts }, cancellationToken);
-                    else if (audience != EventAudience.Notifications)
-                        await hub.Clients.Client(connectionId).SendAsync("history", item, cancellationToken);
-                    continue;
-                }
-                if (audience is EventAudience.History or EventAudience.Artifacts or EventAudience.RejectedPlate) continue;
-                if (!Matches(item, subscription) || !PassesCooldown(connectionId, item, subscription)) continue;
-                await hub.Clients.Client(connectionId).SendAsync("detection", ClientEventDelivery.Project(item, subscription, triggers ?? []), cancellationToken);
-            }
-        }
-        finally
-        {
-            // Advance the external cursor while replay is excluded. A new
-            // subscriber then receives this scenario via live delivery or replay.
-            releaseForReplay?.MarkArtifactsComplete(item.Sequence);
-            ReplayGate.Release();
-        }
-    }
-
-    internal static bool Matches(DetectionEventEnvelope item, ClientSubscription subscription)
-    {
-        subscription.Normalize();
-        if (!ClientEventDelivery.IsNotification(item)) return false;
-        if (subscription.TriggerIds.Count > 0 && !subscription.TriggerIds.Any(id => ClientEventDelivery.MatchesTrigger(item, id))) return false;
-        if (subscription.Profiles.Count > 0)
-            return subscription.Profiles.Any(profile => MatchesSingle(item, profile));
-        return MatchesSingle(item, subscription);
-    }
-
-    internal static bool MatchesSingle(DetectionEventEnvelope item, ClientSubscriptionFilter profile)
-    {
-        profile.NormalizeFields();
-        string? cameraId = item.Source["cameraId"]?.GetValue<string>();
-        string? roiId = item.Source["roiId"]?.GetValue<string>();
-        if (profile.CameraIds.Count > 0 &&
-            !profile.CameraIds.Contains(cameraId ?? string.Empty, StringComparer.OrdinalIgnoreCase)) return false;
-        if (profile.RoiIds.Count > 0 &&
-            !profile.RoiIds.Contains(roiId ?? string.Empty, StringComparer.OrdinalIgnoreCase) &&
-            !(item.Source["roiIds"] is JsonArray roiIds && roiIds.Any(id => profile.RoiIds.Contains(id?.ToString() ?? "", StringComparer.OrdinalIgnoreCase)))) return false;
-        int associationAgeMs = item.Source["associationAgeMs"]?.GetValue<int>() ?? 0;
-        if (profile.WindowMs > 0 && associationAgeMs > profile.WindowMs) return false;
-
-        bool hasPlate = item.Components.ContainsKey("plate");
-        bool hasFace = item.Components.TryGetValue("face", out JsonObject? face);
-        bool hasPalm = item.Components.TryGetValue("palm", out JsonObject? palm);
-        bool knownFace = hasFace && string.Equals(
-            face?["recognitionStatus"]?.GetValue<string>(), "Matched", StringComparison.OrdinalIgnoreCase);
-        bool knownPalm = hasPalm && string.Equals(
-            palm?["recognitionStatus"]?.GetValue<string>(), "Matched", StringComparison.OrdinalIgnoreCase);
-        if (profile.FaceRequired && (!hasFace || !profile.IncludeUnknownFace && !knownFace)) return false;
-        if (profile.PlateRequired && !hasPlate) return false;
-        if (profile.PalmRequired && (!hasPalm || !profile.IncludeUnknownPalm && !knownPalm)) return false;
-
-        if (profile.Mode.Equals("Plate", StringComparison.OrdinalIgnoreCase))
-        {
-            if (!hasPlate) return false;
-            return true;
-        }
-
-        if (profile.Mode.Equals("KnownFace", StringComparison.OrdinalIgnoreCase))
-        {
-            if (!knownFace) return false;
-            return true;
-        }
-        if (profile.Mode.Equals("Palm", StringComparison.OrdinalIgnoreCase))
-        {
-            if (!hasPalm) return false;
-            if (!profile.IncludeUnknownPalm && !knownPalm) return false;
-            return true;
-        }
-        if (profile.Mode.Equals("KnownPalm", StringComparison.OrdinalIgnoreCase))
-        {
-            if (!knownPalm) return false;
-            return true;
-        }
-
-
-
-        return hasPlate || hasFace || hasPalm;
-    }
-
-    private static bool PassesCooldown(string connectionId, DetectionEventEnvelope item, ClientSubscription subscription)
-    {
-        subscription.Normalize();
-        if (subscription.Profiles.Count == 0 && subscription.CooldownSeconds <= 0) return true;
-        ConcurrentDictionary<string, DateTime> delivered = LastDelivered.GetOrAdd(
-            connectionId,
-            _ => new ConcurrentDictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase));
-        bool allowed = PassesCooldown(delivered, item, subscription);
-        DateTime now = DateTime.UtcNow;
-        foreach (string oldKey in delivered.Where(pair => (now - pair.Value).TotalHours > 24).Select(pair => pair.Key).ToArray())
-            delivered.TryRemove(oldKey, out _);
-        return allowed;
-    }
-
-    internal static bool PassesHistoryCooldown(
-        IDictionary<string, DateTime> delivered,
-        DetectionEventEnvelope item,
-        ClientSubscription subscription) => PassesCooldown(delivered, item, subscription);
-
-    private static bool PassesCooldown(
-        IDictionary<string, DateTime> delivered,
-        DetectionEventEnvelope item,
-        ClientSubscription subscription)
-    {
-        subscription.Normalize();
-        if (subscription.Profiles.Count > 0)
-        {
-            foreach (ClientSubscriptionProfile profile in subscription.Profiles)
-            {
-                if (!MatchesSingle(item, profile)) continue;
-                if (profile.CooldownSeconds <= 0 || PassesCooldown(delivered, item, profile.Id, profile.CooldownSeconds)) return true;
-            }
-            return false;
-        }
-        if (subscription.CooldownSeconds <= 0) return true;
-        return PassesCooldown(delivered, item, "legacy", subscription.CooldownSeconds);
-    }
-
-    private static bool PassesCooldown(
-        IDictionary<string, DateTime> delivered,
-        DetectionEventEnvelope item,
-        string profileId,
-        int cooldownSeconds)
-    {
-        string key = $"{profileId}:{BuildCooldownKey(item)}";
-        DateTime now = DateTime.UtcNow;
-        if (delivered.TryGetValue(key, out DateTime previous) &&
-            (now - previous).TotalSeconds < cooldownSeconds) return false;
-        delivered[key] = now;
-        return true;
-    }
-
-    private static string BuildCooldownKey(DetectionEventEnvelope item)
-    {
-        string plate = item.Components.TryGetValue("plate", out JsonObject? plateComponent)
-            ? plateComponent?["plateText"]?.GetValue<string>() ?? string.Empty
-            : string.Empty;
-        string face = item.Components.TryGetValue("face", out JsonObject? faceComponent)
-            ? faceComponent?["recognition"]?["personId"]?.GetValue<string>() ?? faceComponent?["label"]?.GetValue<string>() ?? string.Empty
-            : string.Empty;
-        string camera = item.Source["cameraId"]?.GetValue<string>() ?? string.Empty;
-        string palm = item.Components.TryGetValue("palm", out JsonObject? palmComponent)
-            ? palmComponent?["recognition"]?["personId"]?.ToString() ?? palmComponent?["label"]?.ToString() ?? "" : "";
-        return $"{item.ScenarioId}:{camera}:{plate}:{face}:{palm}:{item.EventType}";
     }
 }

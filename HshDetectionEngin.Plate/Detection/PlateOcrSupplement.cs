@@ -65,14 +65,15 @@ internal sealed class PlateOcrSupplement
         {
             next.Clear();
             foreach (string hypothesis in hypotheses)
-            foreach (int mask in Placements(length, row.Length))
-            {
-                if (!TryPlace(hypothesis, row, mask, threshold, usesLatinAlphabet, out string merged)) continue;
-                next.Add(merged);
-                // Ambiguity is a reason to wait for a clearer read. Never choose
-                // the first few placements just because the work limit was met.
-                if (next.Count > MaxHypotheses) return pending;
-            }
+                foreach (int mask in Placements(length, row.Length))
+                {
+                    if (!TryPlace(hypothesis, row, mask, threshold, usesLatinAlphabet, out string merged))
+                        continue;
+                    next.Add(merged);
+                    // Ambiguity is a reason to wait for a clearer read. Never choose
+                    // the first few placements just because the work limit was met.
+                    if (next.Count > MaxHypotheses) return pending;
+                }
             if (next.Count == 0) return pending;
             (hypotheses, next) = (next, hypotheses);
         }
@@ -91,7 +92,8 @@ internal sealed class PlateOcrSupplement
             for (int i = 0; i < row.Length; i++)
             {
                 int slot = Slot(placements[0], i);
-                if (placements.Any(mask => Slot(mask, i) != slot) || text[slot] != row[i].Symbol[0]) continue;
+                if (placements.Any(mask => Slot(mask, i) != slot) || text[slot] != row[i].Symbol[0])
+                    continue;
                 var previous = glyphs[slot];
                 var bounds = ReferenceEquals(current, row) ? row[i].Bounds : previous?.Bounds;
                 float confidence = Math.Max(previous?.Confidence ?? 0, row[i].Confidence);
@@ -101,7 +103,7 @@ internal sealed class PlateOcrSupplement
         if (glyphs.Any(ch => ch == null || ch.Confidence < threshold)) return pending;
         var confirmed = glyphs.Select(ch => ch!).ToArray();
         return new PlateOcrResult(text, confirmed.Average(ch => ch.Confidence), confirmed)
-            { IsSupplemented = true, SupplementState = PlateOcrSupplementState.Ready };
+        { IsSupplemented = true, SupplementState = PlateOcrSupplementState.Ready };
     }
 
     // Bits give the ordered plate slots occupied by an observation (e.g. a
@@ -110,6 +112,7 @@ internal sealed class PlateOcrSupplement
         .Select(length => Enumerable.Range(0, length + 1).Select(count =>
             Enumerable.Range(0, 1 << length)
                 .Where(mask => System.Numerics.BitOperations.PopCount((uint)mask) == count).ToArray()).ToArray()).ToArray();
+
     private static int[] Placements(int length, int count) => Masks[length][count];
 
     private static bool TryPlace(string hypothesis, PlateOcrCharacter[] row, int mask, float threshold,

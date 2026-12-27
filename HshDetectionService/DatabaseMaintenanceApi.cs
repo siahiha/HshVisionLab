@@ -11,7 +11,8 @@ public static class DatabaseMaintenanceApi
         });
         app.MapPut("/api/v1/database-maintenance", (MaintenanceSettingsRequest request, ServiceSettingsStore store) =>
         {
-            if (request.Settings is null || request.Revision < 0) return Results.BadRequest(new { code = "invalid_settings" });
+            if (request.Settings is null || request.Revision < 0)
+                return Results.BadRequest(new { code = "invalid_settings" });
             try
             {
                 store.SaveDatabaseMaintenance(request.Settings, request.Revision);

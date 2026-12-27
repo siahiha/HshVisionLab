@@ -36,7 +36,8 @@ public sealed class ParkingStore
 
     public ParkingCamera? Find(string id)
     {
-        lock (_gate) return _cameras.FirstOrDefault(c => string.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase));
+        lock (_gate)
+            return _cameras.FirstOrDefault(c => string.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase));
     }
 
     public ParkingCamera Create(ParkingCamera draft)
@@ -101,11 +102,16 @@ public sealed class ParkingStore
     {
         string name = draft.Name?.Trim() ?? "";
         if (!preview && string.IsNullOrEmpty(name)) throw new ParkingSettingsException("invalid_name");
-        if (draft.TargetType is not (ParkingTarget.Vehicle or ParkingTarget.Person)) throw new ParkingSettingsException("invalid_target_type");
-        if (draft.IntervalSeconds is < 1 or > 3600) throw new ParkingSettingsException("invalid_interval");
-        if (draft.OccupiedConfirmations < 1) throw new ParkingSettingsException("invalid_occupied_confirmations");
-        if (draft.EmptyConfirmations < 1) throw new ParkingSettingsException("invalid_empty_confirmations");
-        if (draft.AmbiguityTimeoutSeconds is < 0 or > 3600) throw new ParkingSettingsException("invalid_ambiguity_timeout");
+        if (draft.TargetType is not (ParkingTarget.Vehicle or ParkingTarget.Person))
+            throw new ParkingSettingsException("invalid_target_type");
+        if (draft.IntervalSeconds is < 1 or > 3600)
+            throw new ParkingSettingsException("invalid_interval");
+        if (draft.OccupiedConfirmations < 1)
+            throw new ParkingSettingsException("invalid_occupied_confirmations");
+        if (draft.EmptyConfirmations < 1)
+            throw new ParkingSettingsException("invalid_empty_confirmations");
+        if (draft.AmbiguityTimeoutSeconds is < 0 or > 3600)
+            throw new ParkingSettingsException("invalid_ambiguity_timeout");
         if (!float.IsFinite(draft.Confidence) || draft.Confidence is < .01f or > 1)
             throw new ParkingSettingsException("invalid_confidence");
         var spots = draft.Spots ?? [];
@@ -126,7 +132,8 @@ public sealed class ParkingStore
                 !double.IsFinite(spot.Y) || spot.Y is < 0 or > 1 || string.IsNullOrWhiteSpace(spot.Name))
                 throw new ParkingSettingsException("invalid_spot");
             string spotName = spot.Name.Trim();
-            if (!ids.Add(spot.Id) || !names.Add(spotName)) throw new ParkingSettingsException("duplicate_spot");
+            if (!ids.Add(spot.Id) || !names.Add(spotName))
+                throw new ParkingSettingsException("duplicate_spot");
             var support = spot.SupportPoints ?? current?.Spots.FirstOrDefault(s => s.Id == spot.Id)?.SupportPoints;
             if (support is not null)
             {
@@ -144,7 +151,9 @@ public sealed class ParkingStore
         }
         return normalizedSource with
         {
-            Name = name, CameraCode = draft.CameraCode?.Trim() ?? "", Model = noModel ? "" : draft.Model,
+            Name = name,
+            CameraCode = draft.CameraCode?.Trim() ?? "",
+            Model = noModel ? "" : draft.Model,
             Spots = normalizedSpots.ToArray()
         };
     }
@@ -152,7 +161,8 @@ public sealed class ParkingStore
     private ParkingCamera NormalizeSource(ParkingCamera draft, ParkingCamera? current)
     {
         string? sharedId = null, source = null;
-        if (draft.ReconnectDelaySec is < 1 or > 120) throw new ParkingSettingsException("invalid_reconnect_delay");
+        if (draft.ReconnectDelaySec is < 1 or > 120)
+            throw new ParkingSettingsException("invalid_reconnect_delay");
         string transport = draft.Transport?.Trim().ToLowerInvariant() ?? "";
         if (transport is not ("tcp" or "udp")) throw new ParkingSettingsException("invalid_transport");
         switch (draft.SourceKind)

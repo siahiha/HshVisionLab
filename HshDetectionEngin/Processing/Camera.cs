@@ -26,7 +26,9 @@ public sealed class Camera : CameraRuntime
 public sealed class CameraSourceSettings
 {
     private readonly CameraSettings _settings;
+
     internal CameraSourceSettings(CameraSettings settings) => _settings = settings;
+
     public string Url { get => _settings.SourceUrl; set => _settings.SourceUrl = value ?? string.Empty; }
     public string Transport { get => _settings.Transport; set => _settings.Transport = value ?? "TCP"; }
 }
@@ -34,7 +36,9 @@ public sealed class CameraSourceSettings
 public sealed class CameraMotionSettings
 {
     private readonly CameraSettings _settings;
+
     internal CameraMotionSettings(CameraSettings settings) => _settings = settings;
+
     public bool Enabled { get => _settings.MotionGateEnabled; set => _settings.MotionGateEnabled = value; }
     public int SamplingFps { get => _settings.MotionFps; set => _settings.MotionFps = Math.Max(1, value); }
     public double Threshold { get => _settings.MotionThreshold; set => _settings.MotionThreshold = value; }

@@ -3,16 +3,31 @@ namespace HshDetectionEngin;
 /// <summary>Counts consecutive valid observations separately for each spot.</summary>
 public sealed class ParkingOccupancy
 {
-    private sealed record Observation(bool? Candidate, int Count, string Confirmed, DateTime FirstObserved,
-        DateTime? AmbiguousSince = null, bool AmbiguityExpired = false, ParkingBox? LastBox = null,
+    private sealed record Observation(
+        bool? Candidate,
+        int Count,
+        string Confirmed,
+        DateTime FirstObserved,
+        DateTime? AmbiguousSince = null,
+        bool AmbiguityExpired = false,
+        ParkingBox? LastBox = null,
         DateTime? LastAssignedAt = null);
+
     private readonly Dictionary<string, Observation> _previous = new(StringComparer.Ordinal);
     private readonly int _occupiedConfirmations, _emptyConfirmations;
     private readonly TimeSpan _ambiguityTimeout;
     private const double MinimumScore = .60, MinimumMargin = .15, ContinuityBonus = .08;
     private const double InteriorInsetFraction = .15;
-    private readonly record struct Evidence(int Index, bool MainCovered, bool MainReliable, double MainScore,
-        bool HasSupport, int SupportCovered, int SupportTotal, double SupportGeometry)
+
+    private readonly record struct Evidence(
+        int Index,
+        bool MainCovered,
+        bool MainReliable,
+        double MainScore,
+        bool HasSupport,
+        int SupportCovered,
+        int SupportTotal,
+        double SupportGeometry)
     {
         public bool Majority => HasSupport && SupportCovered >= Math.Max(2, SupportTotal / 2 + 1);
         public double Coverage => HasSupport ? (double)SupportCovered / SupportTotal : 0;
@@ -82,7 +97,8 @@ public sealed class ParkingOccupancy
         {
             var spot = spots[i];
             if (!_previous.TryGetValue(spot.Id, out var observation) || observation.AmbiguityExpired ||
-                observation.AmbiguousSince is not DateTime since || nowUtc - since < _ambiguityTimeout) continue;
+                observation.AmbiguousSince is not DateTime since || nowUtc - since < _ambiguityTimeout)
+                continue;
             _previous[spot.Id] = observation with { AmbiguityExpired = true };
             (result ??= spots.ToArray())[i] = new(spot.Id, "unknown") { AmbiguityExpired = true };
         }
@@ -140,6 +156,7 @@ public sealed class ParkingOccupancy
                 return !HasSupportClaims && single is { HasSupport: false } candidate ? candidate.Index : -1;
             }
         }
+
         public (int Owner, int Strength) Match(ParkingBox box)
         {
             _evidence.Clear();
@@ -158,11 +175,11 @@ public sealed class ParkingOccupancy
                 int covered = 0;
                 double supportGeometry = 0;
                 if (hasSupport) foreach (var point in points!)
-                {
-                    if (!InsideInterior(box, point.X, point.Y)) continue;
-                    covered++;
-                    supportGeometry += GeometryScore(box, point.X, point.Y);
-                }
+                    {
+                        if (!InsideInterior(box, point.X, point.Y)) continue;
+                        covered++;
+                        supportGeometry += GeometryScore(box, point.X, point.Y);
+                    }
                 var item = new Evidence(i, mainCovered, reliable, geometry + (reliable ? continuity?.Invoke(spot, box) ?? 0 : 0),
                     hasSupport, covered, points?.Length ?? 0, covered > 0 ? supportGeometry / covered : 0);
                 if (mainCovered || item.Majority) _evidence.Add(item);
@@ -186,6 +203,7 @@ public sealed class ParkingOccupancy
             }
             return (owner, strength);
         }
+
         public void MarkAmbiguities(bool[] ambiguous)
         {
             foreach (var item in _evidence)
@@ -206,8 +224,14 @@ public sealed class ParkingOccupancy
         double score = double.NegativeInfinity, runnerUp = double.NegativeInfinity;
         foreach (var item in evidence)
         {
-            if (!item.MainReliable || useSupportExclusions && item.HasSupport && !item.Majority) continue;
-            if (item.MainScore > score) { runnerUp = score; score = item.MainScore; best = item.Index; }
+            if (!item.MainReliable || useSupportExclusions && item.HasSupport && !item.Majority)
+                continue;
+            if (item.MainScore > score)
+            {
+                runnerUp = score;
+                score = item.MainScore;
+                best = item.Index;
+            }
             else runnerUp = Math.Max(runnerUp, item.MainScore);
         }
         return best >= 0 && score - runnerUp >= MinimumMargin ? best : -1;
@@ -220,7 +244,8 @@ public sealed class ParkingOccupancy
         {
             if (!item.Majority) continue;
             if (best is null || item.Coverage > best.Value.Coverage ||
-                item.Coverage == best.Value.Coverage && item.SupportGeometry > best.Value.SupportGeometry) best = item;
+                item.Coverage == best.Value.Coverage && item.SupportGeometry > best.Value.SupportGeometry)
+                best = item;
         }
         if (best is not { } winner) return -1;
         foreach (var other in evidence)
@@ -229,7 +254,8 @@ public sealed class ParkingOccupancy
             double coverageGap = winner.Coverage - other.Coverage;
             // Coverage and geometry are separate evidence: a small scaled geometry
             // term must not make all equal-coverage contests impossible to resolve.
-            if (coverageGap < MinimumMargin && winner.SupportGeometry - other.SupportGeometry < MinimumMargin) return -1;
+            if (coverageGap < MinimumMargin && winner.SupportGeometry - other.SupportGeometry < MinimumMargin)
+                return -1;
         }
         return winner.Index;
     }

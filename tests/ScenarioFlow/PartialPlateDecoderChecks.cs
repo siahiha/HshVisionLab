@@ -6,6 +6,7 @@ static class PartialPlateDecoderChecks
 {
     public static void Run(Action<bool, string> check)
     {
+        CheckLabelSidecars(check);
         PlateOcrSupplementChecks.Run(check);
         string?[] satpaLabels = ["۱", "۲", "ب", null];
         string[] yoloLabels = ["1", "2", "Be"];
@@ -84,5 +85,29 @@ static class PartialPlateDecoderChecks
             PlateTextValidation.GetTextRejectionReason("ABC1", 4, true, false) == "IncompleteText" &&
             PlateTextValidation.GetTextRejectionReason("ABC1", 4, true, true) is null && Reject(latin, true) is null,
             "Latin reads use the four-glyph minimum and still honor an unknown-class veto");
+    }
+
+    private static void CheckLabelSidecars(Action<bool, string> check)
+    {
+        using var data = new TestDataDirectory();
+        string model = Path.Combine(data.Root, "sample.onnx");
+        string sidecar = Path.Combine(data.Root, "sample.labels.json");
+        string[] fallback = ["0", "ب"];
+        string[] alternate = ["0", "ث", "ج"];
+
+        check(ReferenceEquals(PlateOcrLabels.LoadOrDefault(model, fallback), fallback) &&
+            ReferenceEquals(PlateOcrLabels.LoadOrDefault(model, alternate), alternate),
+            "A missing label file must retain each recognizer's own fallback array");
+
+        File.WriteAllText(sidecar, """["۲","ب","۱","ب"]""");
+        check(PlateOcrLabels.LoadOrDefault(model, fallback).SequenceEqual(["۲", "ب", "۱", "ب"]),
+            "A valid label file must preserve class order and repeated symbols");
+
+        foreach (string content in new[] { "[]", "null", "", "[broken" })
+        {
+            File.WriteAllText(sidecar, content);
+            check(ReferenceEquals(PlateOcrLabels.LoadOrDefault(model, fallback), fallback),
+                "Empty, null or malformed labels must return the original fallback array");
+        }
     }
 }

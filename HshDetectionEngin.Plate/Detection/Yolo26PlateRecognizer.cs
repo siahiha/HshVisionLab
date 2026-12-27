@@ -40,7 +40,11 @@ internal sealed class Yolo26PlateRecognizer : IPlateTextRecognizer
 
     public double LastInferenceMs { get; private set; }
 
-    public Yolo26PlateRecognizer(string modelPath, int intraOpThreads, float confidence, string? metadataPath = null,
+    public Yolo26PlateRecognizer(
+        string modelPath,
+        int intraOpThreads,
+        float confidence,
+        string? metadataPath = null,
         bool retainWeakEvidence = false)
     {
         if (!File.Exists(modelPath))
@@ -122,8 +126,15 @@ internal sealed class Yolo26PlateRecognizer : IPlateTextRecognizer
         }
     }
 
-    internal static PlateOcrResult Decode(ReadOnlySpan<float> values, Size sourceSize, string[] labels,
-        float confidence, float inverseScale, int padX, int padY, bool retainWeakEvidence = false)
+    internal static PlateOcrResult Decode(
+        ReadOnlySpan<float> values,
+        Size sourceSize,
+        string[] labels,
+        float confidence,
+        float inverseScale,
+        int padX,
+        int padY,
+        bool retainWeakEvidence = false)
     {
         const int rowSize = 6;
         if (labels.Length == 0 || values.Length < rowSize || values.Length % rowSize != 0)
@@ -138,8 +149,16 @@ internal sealed class Yolo26PlateRecognizer : IPlateTextRecognizer
         return boxes.Count > 8 || boxes.Count == strongCount ? primary : primary with { WeakEvidence = MakeResult(boxes) };
     }
 
-    private static void CollectRows(ReadOnlySpan<float> values, Size sourceSize, string[] labels,
-        float confidence, float inverseScale, int padX, int padY, List<CharacterBox> result, float? below = null)
+    private static void CollectRows(
+        ReadOnlySpan<float> values,
+        Size sourceSize,
+        string[] labels,
+        float confidence,
+        float inverseScale,
+        int padX,
+        int padY,
+        List<CharacterBox> result,
+        float? below = null)
     {
         const int rowSize = 6;
         int rows = values.Length / rowSize;

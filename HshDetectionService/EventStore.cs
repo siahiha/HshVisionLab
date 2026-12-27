@@ -77,8 +77,11 @@ public sealed partial class EventStore : IDisposable
                     using SqliteCommand reference = _connection.CreateCommand();
                     reference.Transaction = transaction;
                     reference.CommandText = "INSERT INTO ScenarioDetections(EventSequence, ComponentKind, DetectionSequence) SELECT $event, $kind, Sequence FROM DetectionEvents WHERE Sequence = $detection AND RecordKind = 'Detection';";
-                    Add(reference, "$event", sequence); Add(reference, "$kind", kind); Add(reference, "$detection", detectionId);
-                    if (reference.ExecuteNonQuery() != 1) throw new InvalidDataException("Scenario observation reference is unavailable.");
+                    Add(reference, "$event", sequence);
+                    Add(reference, "$kind", kind);
+                    Add(reference, "$detection", detectionId);
+                    if (reference.ExecuteNonQuery() != 1)
+                        throw new InvalidDataException("Scenario observation reference is unavailable.");
                 }
             }
             Add(update, "$payload", JsonSerializer.Serialize(payload, ServiceJson.Options));
@@ -117,7 +120,8 @@ public sealed partial class EventStore : IDisposable
                 using SqliteCommand completion = _connection.CreateCommand();
                 completion.Transaction = transaction;
                 completion.CommandText = "INSERT INTO ScenarioCompletions(CompletionKey, EventSequence) VALUES ($key, $sequence);";
-                Add(completion, "$key", ScenarioEngine.CompletionKey(envelope)); Add(completion, "$sequence", sequence);
+                Add(completion, "$key", ScenarioEngine.CompletionKey(envelope));
+                Add(completion, "$sequence", sequence);
                 completion.ExecuteNonQuery();
             }
             if (invocations is not null && envelope.RecordKind == "Scenario")
@@ -135,7 +139,8 @@ public sealed partial class EventStore : IDisposable
                 }
             }
             transaction.Commit();
-            if (awaitArtifacts && envelope.RecordKind == "Scenario") _scenariosAwaitingArtifacts.Add(sequence);
+            if (awaitArtifacts && envelope.RecordKind == "Scenario")
+                _scenariosAwaitingArtifacts.Add(sequence);
             return envelope;
         }
     }
@@ -207,12 +212,22 @@ public sealed partial class EventStore : IDisposable
             ThrowIfDisposed();
             using SqliteCommand command = _connection.CreateCommand();
             command.CommandText = "INSERT INTO InvocationLogs(JobId, EventSequence, EventId, InvocationId, InvocationName, StepOrder, Status, Attempt, StartedAtUtc, CompletedAtUtc, Method, Target, RequestPayload, ResponseStatusCode, ResponseBody, Error) VALUES ($job, $sequence, $eventId, $invocationId, $name, $step, $status, $attempt, $started, $completed, $method, $target, $payload, $code, $body, $error);";
-            Add(command, "$job", log.JobId); Add(command, "$sequence", log.EventSequence); Add(command, "$eventId", log.EventId);
-            Add(command, "$invocationId", log.InvocationId); Add(command, "$name", log.InvocationName); Add(command, "$step", log.StepOrder);
-            Add(command, "$status", log.Status); Add(command, "$attempt", log.Attempt); Add(command, "$started", log.StartedAtUtc.ToUniversalTime().ToString("O"));
-            Add(command, "$completed", log.CompletedAtUtc?.ToUniversalTime().ToString("O") ?? (object)DBNull.Value); Add(command, "$method", log.Method);
-            Add(command, "$target", log.Target); Add(command, "$payload", log.RequestPayload ?? (object)DBNull.Value); Add(command, "$code", log.ResponseStatusCode ?? (object)DBNull.Value);
-            Add(command, "$body", log.ResponseBody ?? (object)DBNull.Value); Add(command, "$error", log.Error ?? (object)DBNull.Value);
+            Add(command, "$job", log.JobId);
+            Add(command, "$sequence", log.EventSequence);
+            Add(command, "$eventId", log.EventId);
+            Add(command, "$invocationId", log.InvocationId);
+            Add(command, "$name", log.InvocationName);
+            Add(command, "$step", log.StepOrder);
+            Add(command, "$status", log.Status);
+            Add(command, "$attempt", log.Attempt);
+            Add(command, "$started", log.StartedAtUtc.ToUniversalTime().ToString("O"));
+            Add(command, "$completed", log.CompletedAtUtc?.ToUniversalTime().ToString("O") ?? (object)DBNull.Value);
+            Add(command, "$method", log.Method);
+            Add(command, "$target", log.Target);
+            Add(command, "$payload", log.RequestPayload ?? (object)DBNull.Value);
+            Add(command, "$code", log.ResponseStatusCode ?? (object)DBNull.Value);
+            Add(command, "$body", log.ResponseBody ?? (object)DBNull.Value);
+            Add(command, "$error", log.Error ?? (object)DBNull.Value);
             command.ExecuteNonQuery();
         }
     }
@@ -224,7 +239,8 @@ public sealed partial class EventStore : IDisposable
             ThrowIfDisposed();
             limit = Math.Clamp(limit, 1, 1000);
             var predicates = new List<string>();
-            if (!string.IsNullOrWhiteSpace(invocationId)) predicates.Add("l.InvocationId = $invocationId");
+            if (!string.IsNullOrWhiteSpace(invocationId))
+                predicates.Add("l.InvocationId = $invocationId");
             if (!string.IsNullOrWhiteSpace(status)) predicates.Add("l.Status = $status");
             string where = predicates.Count == 0 ? string.Empty : " WHERE " + string.Join(" AND ", predicates);
             using SqliteCommand command = _connection.CreateCommand();
@@ -246,7 +262,8 @@ public sealed partial class EventStore : IDisposable
             ThrowIfDisposed();
             using SqliteCommand command = _connection.CreateCommand();
             command.CommandText = "SELECT Status FROM InvocationJobs WHERE EventSequence = $sequence AND InvocationId = $invocationId LIMIT 1;";
-            Add(command, "$sequence", eventSequence); Add(command, "$invocationId", invocationId);
+            Add(command, "$sequence", eventSequence);
+            Add(command, "$invocationId", invocationId);
             return command.ExecuteScalar() as string;
         }
     }
@@ -266,7 +283,13 @@ public sealed partial class EventStore : IDisposable
 
     private static DateTime? ParseDate(string? value) => DateTime.TryParse(value, null, System.Globalization.DateTimeStyles.RoundtripKind, out DateTime parsed) ? parsed : null;
 
-    public IReadOnlyList<DetectionEventEnvelope> ReadAfter(long afterSequence, int limit, long? maximumSequence = null, bool scenariosOnly = false, string? recordKind = null, EventHistoryFilter? filter = null)
+    public IReadOnlyList<DetectionEventEnvelope> ReadAfter(
+        long afterSequence,
+        int limit,
+        long? maximumSequence = null,
+        bool scenariosOnly = false,
+        string? recordKind = null,
+        EventHistoryFilter? filter = null)
     {
         lock (_gate)
         {
@@ -280,18 +303,7 @@ public sealed partial class EventStore : IDisposable
             Add(command, "$limit", limit);
             if (recordKind is not null) Add(command, "$kind", recordKind);
             if (maximumSequence is not null) Add(command, "$maximum", maximumSequence.Value);
-            using SqliteDataReader reader = command.ExecuteReader();
-            var result = new List<DetectionEventEnvelope>();
-            while (reader.Read())
-            {
-                DetectionEventEnvelope? item = JsonSerializer.Deserialize<DetectionEventEnvelope>(reader.GetString(1), ServiceJson.Options);
-                if (item is null) continue;
-                item.Sequence = reader.GetInt64(0);
-                result.Add(item);
-            }
-            reader.Close();
-            foreach (var item in result) Hydrate(item);
-            return result;
+            return ReadEventPage(command);
         }
     }
 
@@ -359,19 +371,26 @@ public sealed partial class EventStore : IDisposable
             Add(command, "$limit", limit);
             if (beforeSequence is not null) Add(command, "$before", beforeSequence.Value);
             if (recordKind is not null) Add(command, "$kind", recordKind);
-            using SqliteDataReader reader = command.ExecuteReader();
-            var result = new List<DetectionEventEnvelope>();
-            while (reader.Read())
-            {
-                DetectionEventEnvelope? item = JsonSerializer.Deserialize<DetectionEventEnvelope>(reader.GetString(1), ServiceJson.Options);
-                if (item is null) continue;
-                item.Sequence = reader.GetInt64(0);
-                result.Add(item);
-            }
-            reader.Close();
-            foreach (var item in result) Hydrate(item);
-            return result;
+            return ReadEventPage(command);
         }
+    }
+
+    private IReadOnlyList<DetectionEventEnvelope> ReadEventPage(SqliteCommand command)
+    {
+        using SqliteDataReader reader = command.ExecuteReader();
+        var result = new List<DetectionEventEnvelope>();
+        while (reader.Read())
+        {
+            DetectionEventEnvelope? item = JsonSerializer.Deserialize<DetectionEventEnvelope>(reader.GetString(1), ServiceJson.Options);
+            if (item is null) continue;
+            item.Sequence = reader.GetInt64(0);
+            result.Add(item);
+        }
+
+        reader.Close();
+        foreach (var item in result)
+            Hydrate(item);
+        return result;
     }
 
     // Canonical values retain case-insensitive API filters while using the
@@ -427,7 +446,8 @@ public sealed partial class EventStore : IDisposable
         {
             using var command = _connection.CreateCommand();
             command.CommandText = "SELECT e.EventId FROM DetectionHistory h JOIN DetectionEvents e ON e.Sequence = h.EventSequence WHERE h.HistoryKey = $key AND h.OccurredAtUtc > $since ORDER BY h.OccurredAtUtc DESC LIMIT 1;";
-            Add(command, "$key", key); Add(command, "$since", sinceUtc.ToUniversalTime().ToString("O"));
+            Add(command, "$key", key);
+            Add(command, "$since", sinceUtc.ToUniversalTime().ToString("O"));
             return command.ExecuteScalar() is string id ? Get(id) : null;
         }
     }
@@ -446,11 +466,14 @@ public sealed partial class EventStore : IDisposable
                   LastSeenAtUtc = MAX(LastSeenAtUtc, excluded.LastSeenAtUtc), SightingCount = SightingCount + 1;
                 SELECT LastSeenAtUtc, LastFrameSequence, SightingCount, LastSessionId FROM RecordSightings WHERE RecordSequence = $sequence;
                 """;
-            Add(command, "$sequence", record.Sequence); Add(command, "$camera", record.Source["cameraId"]?.ToString() ?? "");
-            Add(command, "$seen", observedAtUtc.ToUniversalTime().ToString("O")); Add(command, "$frame", frameSequence);
+            Add(command, "$sequence", record.Sequence);
+            Add(command, "$camera", record.Source["cameraId"]?.ToString() ?? "");
+            Add(command, "$seen", observedAtUtc.ToUniversalTime().ToString("O"));
+            Add(command, "$frame", frameSequence);
             Add(command, "$session", sessionId ?? record.Source["processingSessionId"]?.ToString() ?? "");
             using var reader = command.ExecuteReader();
-            if (reader.Read()) ApplySighting(record, reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetString(3));
+            if (reader.Read())
+                ApplySighting(record, reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetString(3));
         }
     }
 
@@ -489,14 +512,16 @@ public sealed partial class EventStore : IDisposable
                   AND NOT EXISTS(SELECT 1 FROM RecordSightings s WHERE s.RecordSequence = d.Sequence)
                 ORDER BY 1 DESC LIMIT 1025;
                 """;
-            Add(command, "$camera", cameraId); Add(command, "$since", sinceUtc.ToUniversalTime().ToString("O"));
+            Add(command, "$camera", cameraId);
+            Add(command, "$since", sinceUtc.ToUniversalTime().ToString("O"));
             using var reader = command.ExecuteReader();
             var result = new List<DetectionEventEnvelope>();
             while (reader.Read())
             {
                 var item = JsonSerializer.Deserialize<DetectionEventEnvelope>(reader.GetString(1), ServiceJson.Options)!;
                 item.Sequence = reader.GetInt64(0);
-                if (!reader.IsDBNull(2)) ApplySighting(item, reader.GetString(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetString(5));
+                if (!reader.IsDBNull(2))
+                    ApplySighting(item, reader.GetString(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetString(5));
                 result.Add(item);
             }
             // Fail closed on ambiguous overload instead of correlating a truncated set.
@@ -511,7 +536,8 @@ public sealed partial class EventStore : IDisposable
             sightings.CommandText = "SELECT LastSeenAtUtc, LastFrameSequence, SightingCount, LastSessionId FROM RecordSightings WHERE RecordSequence = $sequence;";
             Add(sightings, "$sequence", envelope.Sequence);
             using var sightingReader = sightings.ExecuteReader();
-            if (sightingReader.Read()) ApplySighting(envelope, sightingReader.GetString(0), sightingReader.GetInt64(1), sightingReader.GetInt64(2), sightingReader.GetString(3));
+            if (sightingReader.Read())
+                ApplySighting(envelope, sightingReader.GetString(0), sightingReader.GetInt64(1), sightingReader.GetInt64(2), sightingReader.GetString(3));
         }
         if (envelope.RecordKind != "Scenario") return;
         using var command = _connection.CreateCommand();
@@ -523,8 +549,10 @@ public sealed partial class EventStore : IDisposable
             string kind = reader.GetString(0);
             var observation = JsonSerializer.Deserialize<DetectionEventEnvelope>(reader.GetString(2), ServiceJson.Options)!;
             envelope.DetectionIds[kind] = reader.GetInt64(1);
-            if (observation.Components.TryGetValue(kind, out var component)) envelope.Components[kind] = component;
-            if (envelope.Source["includeArtifacts"]?.GetValue<bool>() != false) envelope.Artifacts.AddRange(observation.Artifacts);
+            if (observation.Components.TryGetValue(kind, out var component))
+                envelope.Components[kind] = component;
+            if (envelope.Source["includeArtifacts"]?.GetValue<bool>() != false)
+                envelope.Artifacts.AddRange(observation.Artifacts);
         }
     }
 
@@ -541,11 +569,23 @@ public sealed partial class EventStore : IDisposable
         }
     }
 
-    public IReadOnlyList<string> Delete(DateTime? fromUtc, DateTime? toUtc, string? recordKind = null, string? scenario = null, EventHistoryFilter? filter = null)
+    public IReadOnlyList<string> Delete(
+        DateTime? fromUtc,
+        DateTime? toUtc,
+        string? recordKind = null,
+        string? scenario = null,
+        EventHistoryFilter? filter = null)
         => DeleteRecords(fromUtc, toUtc, recordKind, scenario, null, filter).Records.Select(record => record.EventId).ToArray();
 
-    public EventDeletionBatch DeleteBatch(DateTime? fromUtc, DateTime? toUtc, string? recordKind, string? scenario,
-        EventHistoryFilter? filter, long afterSequence, long maximumSequence, int limit = 200)
+    public EventDeletionBatch DeleteBatch(
+        DateTime? fromUtc,
+        DateTime? toUtc,
+        string? recordKind,
+        string? scenario,
+        EventHistoryFilter? filter,
+        long afterSequence,
+        long maximumSequence,
+        int limit = 200)
     {
         if (limit is < 1 or > 1000) throw new ArgumentOutOfRangeException(nameof(limit));
         var (records, cursor) = DeleteRecords(fromUtc, toUtc, recordKind, scenario, null, filter, afterSequence, maximumSequence, limit);
@@ -569,11 +609,31 @@ public sealed partial class EventStore : IDisposable
             ThrowIfDisposed();
             using var command = _connection.CreateCommand();
             var predicates = new List<string>();
-            if (request.FromUtc is { } from) { predicates.Add("OccurredAtUtc >= $from"); Add(command, "$from", from.ToUniversalTime().ToString("O")); }
-            if (request.ToUtc is { } to) { predicates.Add("OccurredAtUtc <= $to"); Add(command, "$to", to.ToUniversalTime().ToString("O")); }
-            if (NormalizeRecordKind(request.RecordKind) is { } kind) { predicates.Add("RecordKind = $kind"); Add(command, "$kind", kind); }
-            if (!string.IsNullOrWhiteSpace(request.Scenario)) { predicates.Add("Scenario = $scenario COLLATE NOCASE"); Add(command, "$scenario", request.Scenario); }
-            if (request.EventId is { } id) { predicates.Add("EventId = $id"); Add(command, "$id", id); }
+            if (request.FromUtc is { } from)
+            {
+                predicates.Add("OccurredAtUtc >= $from");
+                Add(command, "$from", from.ToUniversalTime().ToString("O"));
+            }
+            if (request.ToUtc is { } to)
+            {
+                predicates.Add("OccurredAtUtc <= $to");
+                Add(command, "$to", to.ToUniversalTime().ToString("O"));
+            }
+            if (NormalizeRecordKind(request.RecordKind) is { } kind)
+            {
+                predicates.Add("RecordKind = $kind");
+                Add(command, "$kind", kind);
+            }
+            if (!string.IsNullOrWhiteSpace(request.Scenario))
+            {
+                predicates.Add("Scenario = $scenario COLLATE NOCASE");
+                Add(command, "$scenario", request.Scenario);
+            }
+            if (request.EventId is { } id)
+            {
+                predicates.Add("EventId = $id");
+                Add(command, "$id", id);
+            }
             var filterSql = new EventHistoryFilter(request.ScenarioId, request.TriggerId, request.TaskId).Bind(command);
             command.CommandText = $"""
                 CREATE TEMP TABLE IF NOT EXISTS HistoryDeletionQueue(Sequence INTEGER PRIMARY KEY, OccurredAtUtc TEXT NOT NULL);
@@ -634,8 +694,16 @@ public sealed partial class EventStore : IDisposable
         }
     }
 
-    private (List<DeletedEvent> Records, long LastSequence) DeleteRecords(DateTime? fromUtc, DateTime? toUtc, string? recordKind, string? scenario, string? eventId,
-        EventHistoryFilter? filter = null, long afterSequence = 0, long maximumSequence = long.MaxValue, int limit = int.MaxValue)
+    private (List<DeletedEvent> Records, long LastSequence) DeleteRecords(
+        DateTime? fromUtc,
+        DateTime? toUtc,
+        string? recordKind,
+        string? scenario,
+        string? eventId,
+        EventHistoryFilter? filter = null,
+        long afterSequence = 0,
+        long maximumSequence = long.MaxValue,
+        int limit = int.MaxValue)
     {
         recordKind = NormalizeRecordKind(recordKind);
         if (recordKind is not null && recordKind is not ("Detection" or "Scenario" or "Legacy"))
@@ -653,12 +721,34 @@ public sealed partial class EventStore : IDisposable
             // Avoid optional-parameter OR predicates: they force SQLite to scan
             // payload rows instead of seeking the record-kind/sequence index.
             var predicates = new List<string> { "Sequence > $after", "Sequence <= $maximum" };
-            Add(select, "$after", afterSequence); Add(select, "$maximum", maximumSequence); Add(select, "$limit", limit);
-            if (fromUtc is not null) { predicates.Add("OccurredAtUtc >= $from"); Add(select, "$from", fromUtc.Value.ToUniversalTime().ToString("O")); }
-            if (toUtc is not null) { predicates.Add("OccurredAtUtc <= $to"); Add(select, "$to", toUtc.Value.ToUniversalTime().ToString("O")); }
-            if (recordKind is not null) { predicates.Add("RecordKind = $kind"); Add(select, "$kind", recordKind); }
-            if (!string.IsNullOrWhiteSpace(scenario)) { predicates.Add("Scenario = $scenario COLLATE NOCASE"); Add(select, "$scenario", scenario); }
-            if (eventId is not null) { predicates.Add("EventId = $id"); Add(select, "$id", eventId); }
+            Add(select, "$after", afterSequence);
+            Add(select, "$maximum", maximumSequence);
+            Add(select, "$limit", limit);
+            if (fromUtc is not null)
+            {
+                predicates.Add("OccurredAtUtc >= $from");
+                Add(select, "$from", fromUtc.Value.ToUniversalTime().ToString("O"));
+            }
+            if (toUtc is not null)
+            {
+                predicates.Add("OccurredAtUtc <= $to");
+                Add(select, "$to", toUtc.Value.ToUniversalTime().ToString("O"));
+            }
+            if (recordKind is not null)
+            {
+                predicates.Add("RecordKind = $kind");
+                Add(select, "$kind", recordKind);
+            }
+            if (!string.IsNullOrWhiteSpace(scenario))
+            {
+                predicates.Add("Scenario = $scenario COLLATE NOCASE");
+                Add(select, "$scenario", scenario);
+            }
+            if (eventId is not null)
+            {
+                predicates.Add("EventId = $id");
+                Add(select, "$id", eventId);
+            }
             string filterSql = filter?.Bind(select) ?? "";
             select.CommandText = $"""
                 CREATE TEMP TABLE IF NOT EXISTS RecordsToDelete(Sequence INTEGER PRIMARY KEY);
@@ -803,7 +893,8 @@ public sealed partial class EventStore : IDisposable
         using SqliteCommand columns = _connection.CreateCommand();
         columns.CommandText = "PRAGMA table_info(DetectionEvents);";
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        using (var reader = columns.ExecuteReader()) while (reader.Read()) names.Add(reader.GetString(1));
+        using (var reader = columns.ExecuteReader()) while (reader.Read())
+                names.Add(reader.GetString(1));
         foreach (string column in new[] { "RecordKind", "CameraId" })
         {
             if (names.Contains(column)) continue;
@@ -845,7 +936,8 @@ public sealed partial class EventStore : IDisposable
         using var sightingColumns = _connection.CreateCommand();
         sightingColumns.CommandText = "PRAGMA table_info(RecordSightings);";
         bool hasSession = false;
-        using (var reader = sightingColumns.ExecuteReader()) while (reader.Read()) hasSession |= reader.GetString(1) == "LastSessionId";
+        using (var reader = sightingColumns.ExecuteReader()) while (reader.Read())
+                hasSession |= reader.GetString(1) == "LastSessionId";
         if (!hasSession)
         {
             using var alter = _connection.CreateCommand();
@@ -874,7 +966,12 @@ public sealed partial class EventStore : IDisposable
     }
 
     private static void Add(SqliteCommand command, string name, object value) => command.Parameters.AddWithValue(name, value);
-    private void ThrowIfDisposed() { if (_disposed) throw new ObjectDisposedException(nameof(EventStore)); }
+
+    private void ThrowIfDisposed()
+    {
+        if (_disposed)
+            throw new ObjectDisposedException(nameof(EventStore));
+    }
 
     public void Dispose()
     {

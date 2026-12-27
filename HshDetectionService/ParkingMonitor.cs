@@ -15,15 +15,24 @@ public sealed class ParkingMonitor : BackgroundService, IParkingSampleReader
     }
 
     public ParkingSample GetSample(ParkingCamera camera) => _sampler.GetSample(camera);
+
     public IAsyncEnumerable<ParkingLiveFrame> WatchLiveAsync(ParkingCamera camera, CancellationToken token) =>
         _sampler.WatchLiveAsync(camera, token);
+
     public Task<ParkingSample?> PreviewAsync(ParkingCamera camera, CancellationToken token) =>
         _sampler.PreviewAsync(camera, token);
-    public Task<ParkingDiscoveryResult> DiscoverSpotsAsync(ParkingCamera camera, ParkingDiscoveryOptions options, CancellationToken token,
-        IProgress<ParkingDiscoveryUpdate>? updates = null, Action<ParkingLiveFrame>? liveFrame = null) =>
+
+    public Task<ParkingDiscoveryResult> DiscoverSpotsAsync(
+        ParkingCamera camera,
+        ParkingDiscoveryOptions options,
+        CancellationToken token,
+        IProgress<ParkingDiscoveryUpdate>? updates = null,
+        Action<ParkingLiveFrame>? liveFrame = null) =>
         _sampler.DiscoverSpotsAsync(camera, options, token, updates: updates, liveFrame: liveFrame);
+
     public Task<byte[]?> TestSourceAsync(ParkingCamera camera, CancellationToken token) =>
         _sampler.TestSourceAsync(camera, token);
+
     internal Task<byte[]?>? TryTestActiveSourceAsync(string source, string transport, CancellationToken token) =>
         _sampler.TryTestActiveSourceAsync(source, transport, token);
 

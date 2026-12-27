@@ -126,7 +126,8 @@ internal sealed class CameraOnvifSession : IDisposable
         if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Host.Length == 0 ||
             (stream ? uri.Scheme is not ("rtsp" or "rtsps") : uri.Scheme is not ("http" or "https")) ||
             (!stream && uri.UserInfo.Length != 0)) return null;
-        if (IPAddress.TryParse(uri.Host, out var ip) && !(ip.Equals(peer) || ip.Equals(IPAddress.Any))) return null;
+        if (IPAddress.TryParse(uri.Host, out var ip) && !(ip.Equals(peer) || ip.Equals(IPAddress.Any)))
+            return null;
         return new UriBuilder(uri) { Host = peer.ToString(), Fragment = "" }.Uri;
     }
 

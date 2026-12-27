@@ -11,14 +11,19 @@ internal sealed class ParkingDetectorPool<T>(int capacity) : IDisposable where T
         public int Users;
         public bool Retired;
     }
+
     private readonly object _gate = new();
     private readonly Dictionary<(string Model, int InputSize), Entry> _entries = [];
     private readonly SemaphoreSlim _slots = new(Math.Clamp(capacity, 1, 2), Math.Clamp(capacity, 1, 2));
     private bool _disposed;
     public int Count { get { lock (_gate) return _entries.Count; } }
 
-    public async Task<TResult> RunAsync<TResult>((string Model, int InputSize) key, Func<T> create,
-        IReadOnlySet<(string Model, int InputSize)> retained, Func<T, TResult> run, CancellationToken token)
+    public async Task<TResult> RunAsync<TResult>(
+        (string Model, int InputSize) key,
+        Func<T> create,
+        IReadOnlySet<(string Model, int InputSize)> retained,
+        Func<T, TResult> run,
+        CancellationToken token)
     {
         Entry entry;
         lock (_gate)
@@ -39,7 +44,11 @@ internal sealed class ParkingDetectorPool<T>(int capacity) : IDisposable where T
             try
             {
                 await _slots.WaitAsync(token).ConfigureAwait(false);
-                try { token.ThrowIfCancellationRequested(); return run(entry.Value); }
+                try
+                {
+                    token.ThrowIfCancellationRequested();
+                    return run(entry.Value);
+                }
                 finally { _slots.Release(); }
             }
             finally { entry.Serial.Release(); }
@@ -55,6 +64,7 @@ internal sealed class ParkingDetectorPool<T>(int capacity) : IDisposable where T
     {
         lock (_gate) Prune(retained);
     }
+
     private void Prune(IReadOnlySet<(string Model, int InputSize)> retained)
     {
         foreach (var key in _entries.Keys.ToArray())
@@ -66,7 +76,13 @@ internal sealed class ParkingDetectorPool<T>(int capacity) : IDisposable where T
             if (entry.Users == 0) Release(entry);
         }
     }
-    private static void Release(Entry entry) { entry.Value.Dispose(); entry.Serial.Dispose(); }
+
+    private static void Release(Entry entry)
+    {
+        entry.Value.Dispose();
+        entry.Serial.Dispose();
+    }
+
     public void Dispose()
     {
         lock (_gate)

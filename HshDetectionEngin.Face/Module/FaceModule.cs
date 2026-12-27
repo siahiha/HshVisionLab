@@ -68,7 +68,8 @@ public sealed class FaceModule
         string? recognitionPath = FaceModelPaths.Find(options.RecognitionModelFile);
         if (requireRecognition && (!options.RecognitionEnabled || recognitionPath is null))
             return null;
-        if (!options.RecognitionEnabled || recognitionPath is null || item.ExecutionMode == "TrackAndQueue") recognitionPath = string.Empty;
+        if (!options.RecognitionEnabled || recognitionPath is null || item.ExecutionMode == "TrackAndQueue")
+            recognitionPath = string.Empty;
 
         // YuNet packages currently shipped with this module declare a fixed
         // 640x640 tensor. Older settings used 320 as an intermediate resize,
@@ -100,8 +101,12 @@ public sealed class FaceModule
             _license);
     }
 
-    public FacePipeline CreatePipeline(string modelPath, float confidence = 0.8f,
-        string? recognitionModelPath = null, FaceDatabase? database = null, float recognitionThreshold = 0.40f,
+    public FacePipeline CreatePipeline(
+        string modelPath,
+        float confidence = 0.8f,
+        string? recognitionModelPath = null,
+        FaceDatabase? database = null,
+        float recognitionThreshold = 0.40f,
         LicenseValidationResult? license = null)
         => new(modelPath, confidence, recognitionModelPath: recognitionModelPath,
             database: database, recognitionThreshold: recognitionThreshold, license: license);

@@ -31,7 +31,8 @@ public static class TriggerTestEvaluator
             .ToList();
 
         if (!trigger.Enabled) failures.Add("Trigger is disabled.");
-        if (envelope.RecordKind != "Scenario") failures.Add("Only a completed scenario can notify a client.");
+        if (envelope.RecordKind != "Scenario")
+            failures.Add("Only a completed scenario can notify a client.");
         if (trigger.ScenarioIds.Count > 0 && !trigger.ScenarioIds.Contains(envelope.ScenarioId ?? "", StringComparer.OrdinalIgnoreCase))
             failures.Add("Scenario does not match the trigger scope.");
         if (trigger.CameraIds.Count > 0 && !trigger.CameraIds.Contains(cameraId, StringComparer.OrdinalIgnoreCase))

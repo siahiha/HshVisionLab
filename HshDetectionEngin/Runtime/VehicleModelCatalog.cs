@@ -17,6 +17,7 @@ public sealed class VehicleColorModelDescriptor
     public string OutputKind { get; set; } = "Probabilities";
     public int OutputOffset { get; set; }
     public string[] Labels { get; set; } = [];
+
     public void Validate()
     {
         if (SchemaVersion != 1 || string.IsNullOrWhiteSpace(InputName) || string.IsNullOrWhiteSpace(OutputName) ||
@@ -30,7 +31,12 @@ public sealed class VehicleColorModelDescriptor
     }
 }
 
-public sealed record VehicleModelInfo(string Name, string Path, string Capability, int InputWidth, int InputHeight,
+public sealed record VehicleModelInfo(
+    string Name,
+    string Path,
+    string Capability,
+    int InputWidth,
+    int InputHeight,
     VehicleColorModelDescriptor? ColorContract);
 
 public static class VehicleModelCatalog
@@ -42,25 +48,25 @@ public static class VehicleModelCatalog
     {
         var result = new List<VehicleModelInfo>();
         foreach (string directory in Directories("VehicleColor"))
-        foreach (string path in Directory.EnumerateFiles(directory, "*.hshmodel"))
-        {
-            try
+            foreach (string path in Directory.EnumerateFiles(directory, "*.hshmodel"))
             {
-                var descriptor = ReadColorContract(path);
-                result.Add(new(Path.ChangeExtension(Path.GetFileName(path), ".onnx"), path, "VehicleColor",
-                    descriptor.InputWidth, descriptor.InputHeight, descriptor));
+                try
+                {
+                    var descriptor = ReadColorContract(path);
+                    result.Add(new(Path.ChangeExtension(Path.GetFileName(path), ".onnx"), path, "VehicleColor",
+                        descriptor.InputWidth, descriptor.InputHeight, descriptor));
+                }
+                catch (Exception ex) when (ex is IOException or JsonException or InvalidDataException or ArgumentException) { }
             }
-            catch (Exception ex) when (ex is IOException or JsonException or InvalidDataException or ArgumentException) { }
-        }
         var detectorDirectories = Directories("VehicleDetection").ToArray();
         foreach (var (name, size) in VehicleDetectors)
-        foreach (string directory in detectorDirectories)
-        {
-            string path = Path.Combine(directory, name + ".hshmodel");
-            if (!File.Exists(path)) continue;
-            result.Add(new(name + ".onnx", path, "VehicleDetection", size, size, null));
-            break;
-        }
+            foreach (string directory in detectorDirectories)
+            {
+                string path = Path.Combine(directory, name + ".hshmodel");
+                if (!File.Exists(path)) continue;
+                result.Add(new(name + ".onnx", path, "VehicleDetection", size, size, null));
+                break;
+            }
         return result.GroupBy(m => $"{m.Capability}:{m.Name}", StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToArray();
     }
 
@@ -84,17 +90,20 @@ public static class VehicleModelCatalog
         var model = Enumerate().FirstOrDefault(m =>
         m.Capability == capability && (string.Equals(m.Name, Path.ChangeExtension(Path.GetFileName(file), ".onnx"), StringComparison.OrdinalIgnoreCase)))
         ?? throw new FileNotFoundException($"Selected {capability} model or its contract was not found.");
-        if (inputSize == 0 || capability != "VehicleDetection" || inputSize == model.InputWidth) return model;
+        if (inputSize == 0 || capability != "VehicleDetection" || inputSize == model.InputWidth)
+            return model;
         if (inputSize is not (640 or 960)) throw new ArgumentOutOfRangeException(nameof(inputSize));
         string path = InputSizePath(model, inputSize);
-        if (!File.Exists(path)) throw new FileNotFoundException("Selected vehicle detector input size is not installed.");
+        if (!File.Exists(path))
+            throw new FileNotFoundException("Selected vehicle detector input size is not installed.");
         return model with { Path = path, InputWidth = inputSize, InputHeight = inputSize };
     }
 
     internal static VehicleColorModelDescriptor ReadColorContract(string package)
     {
         string path = Path.ChangeExtension(package, ".color.json");
-        if (new FileInfo(path).Length > 65536) throw new InvalidDataException("Vehicle color manifest is too large.");
+        if (new FileInfo(path).Length > 65536)
+            throw new InvalidDataException("Vehicle color manifest is too large.");
         var descriptor = JsonSerializer.Deserialize<VehicleColorModelDescriptor>(File.ReadAllText(path),
             new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? throw new InvalidDataException("Empty color manifest.");
         descriptor.Validate();

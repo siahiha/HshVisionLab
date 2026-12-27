@@ -51,10 +51,15 @@ public sealed partial class EventStore
             using var transaction = _connection.BeginTransaction();
             using var command = _connection.CreateCommand();
             command.Transaction = transaction;
-            Add(command, "$scope", scope); Add(command, "$track", (object?)track ?? DBNull.Value);
-            Add(command, "$text", text); Add(command, "$now", ticks); Add(command, "$frame", frame);
-            Add(command, "$x", box.X); Add(command, "$y", box.Y);
-            Add(command, "$width", box.Width); Add(command, "$height", box.Height);
+            Add(command, "$scope", scope);
+            Add(command, "$track", (object?)track ?? DBNull.Value);
+            Add(command, "$text", text);
+            Add(command, "$now", ticks);
+            Add(command, "$frame", frame);
+            Add(command, "$x", box.X);
+            Add(command, "$y", box.Y);
+            Add(command, "$width", box.Width);
+            Add(command, "$height", box.Height);
             int cooldown = Math.Clamp(cooldownSeconds, 0, 3600);
             long? match = null;
             if (cooldown > 0)
@@ -78,7 +83,11 @@ public sealed partial class EventStore
                 command.ExecuteNonQuery();
                 command.CommandText = $"SELECT {RejectedColumns} FROM RejectedPlateDetections WHERE Sequence=$sequence";
                 DetectionEventEnvelope previous;
-                using (var reader = command.ExecuteReader()) { reader.Read(); previous = ReadRejectedRow(reader); }
+                using (var reader = command.ExecuteReader())
+                {
+                    reader.Read();
+                    previous = ReadRejectedRow(reader);
+                }
                 transaction.Commit();
                 return (previous, false);
             }
@@ -138,7 +147,9 @@ public sealed partial class EventStore
             if (char.IsDigit(character)) key.Append((char)('0' + (int)char.GetNumericValue(character)));
             else if (char.IsLetter(character)) key.Append(character switch
             {
-                'ي' or 'ى' => 'ی', 'ك' => 'ک', _ => char.ToUpperInvariant(character)
+                'ي' or 'ى' => 'ی',
+                'ك' => 'ک',
+                _ => char.ToUpperInvariant(character)
             });
         }
         return key.ToString();
@@ -154,7 +165,8 @@ public sealed partial class EventStore
                 WHERE Sequence=$sequence AND EventId=$id;
                 """;
             Add(command, "$artifacts", JsonSerializer.Serialize(observation.Artifacts, RejectedJson));
-            Add(command, "$sequence", observation.Sequence); Add(command, "$id", observation.EventId);
+            Add(command, "$sequence", observation.Sequence);
+            Add(command, "$id", observation.EventId);
             return command.ExecuteNonQuery() == 1;
         }
     }
@@ -220,7 +232,8 @@ public sealed partial class EventStore
     private static string RejectedDeletionFilter(SqliteCommand command, EventDeletionRequest request, long maximumSequence)
     {
         Add(command, "$maximum", maximumSequence);
-        if (request.FromUtc is not { } from || request.ToUtc is not { } to) return "Sequence <= $maximum";
+        if (request.FromUtc is not { } from || request.ToUtc is not { } to)
+            return "Sequence <= $maximum";
         Add(command, "$from", from.ToUniversalTime().Ticks);
         Add(command, "$to", to.ToUniversalTime().Ticks);
         return "Sequence <= $maximum AND OccurredTicks BETWEEN $from AND $to";
@@ -250,8 +263,9 @@ public sealed partial class EventStore
                 """;
             using var reader = command.ExecuteReader();
             var records = new List<DeletedEvent>();
-            while (reader.Read()) records.Add(new DeletedEvent(reader.GetString(0),
-                new DateTime(reader.GetInt64(1), DateTimeKind.Utc), reader.IsDBNull(2) ? null : reader.GetString(2)));
+            while (reader.Read())
+                records.Add(new DeletedEvent(reader.GetString(0),
+                                new DateTime(reader.GetInt64(1), DateTimeKind.Utc), reader.IsDBNull(2) ? null : reader.GetString(2)));
             return records;
         }
     }

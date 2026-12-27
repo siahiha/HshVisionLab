@@ -11,7 +11,8 @@ public static class ScenarioEngine
     {
         profile.Normalize();
         string camera = Text(anchor.Source, "cameraId");
-        if (profile.CameraIds.Count > 0 && !profile.CameraIds.Contains(camera, StringComparer.OrdinalIgnoreCase)) return null;
+        if (profile.CameraIds.Count > 0 && !profile.CameraIds.Contains(camera, StringComparer.OrdinalIgnoreCase))
+            return null;
         string roi = Text(anchor.Source, "roiId");
         int window = Math.Clamp(profile.WindowMs, 0, 10_000);
         var candidates = observations.Where(item => item.RecordKind == "Detection" &&
@@ -47,14 +48,21 @@ public static class ScenarioEngine
         }
         if (required.Any(kind => !selected.ContainsKey(kind)) || selected.Count == 0) return null;
         // Optional observations alone must not re-announce an old completed pair.
-        if (required.Count > 0 && !required.Any(kind => selected[kind].Sequence == anchor.Sequence)) return null;
-        if (required.Count == 0 && !selected.Values.Any(item => item.Sequence == anchor.Sequence)) return null;
-        if (window > 0 && (selected.Values.Max(DetectionRepeatPolicy.ObservedAt) - selected.Values.Min(DetectionRepeatPolicy.ObservedAt)).TotalMilliseconds > window) return null;
+        if (required.Count > 0 && !required.Any(kind => selected[kind].Sequence == anchor.Sequence))
+            return null;
+        if (required.Count == 0 && !selected.Values.Any(item => item.Sequence == anchor.Sequence))
+            return null;
+        if (window > 0 && (selected.Values.Max(DetectionRepeatPolicy.ObservedAt) - selected.Values.Min(DetectionRepeatPolicy.ObservedAt)).TotalMilliseconds > window)
+            return null;
 
         var result = new DetectionEventEnvelope
         {
-            RecordKind = "Scenario", PayloadVersion = 2, ScenarioId = profile.Id, ScenarioName = profile.Name,
-            EventId = Guid.NewGuid().ToString("N"), ReceivedAtUtc = DateTime.UtcNow,
+            RecordKind = "Scenario",
+            PayloadVersion = 2,
+            ScenarioId = profile.Id,
+            ScenarioName = profile.Name,
+            EventId = Guid.NewGuid().ToString("N"),
+            ReceivedAtUtc = DateTime.UtcNow,
             OccurredAtUtc = selected.Values.Max(DetectionRepeatPolicy.ObservedAt),
             Source = (JsonObject)anchor.Source.DeepClone(),
             DetectionIds = selected.ToDictionary(pair => pair.Key, pair => pair.Value.Sequence),
@@ -103,9 +111,12 @@ public static class ScenarioEngine
             selected.ContainsKey("plate") ? "PlateOnly" : selected.ContainsKey("face") ? "FaceRecognition" : "PalmRecognition";
         result.EventType = result.Scenario switch
         {
-            "PlateFacePalmAssociation" => "PlateFacePalmMatched", "PlateFaceAssociation" => "PlateFaceMatched",
-            "PlatePalmAssociation" => "PlatePalmMatched", "FacePalmAssociation" => "FacePalmMatched",
-            "PlateOnly" => "PlateDetected", "FaceRecognition" => Known(result, "face") ? "FaceRecognized" : "FaceUnknown",
+            "PlateFacePalmAssociation" => "PlateFacePalmMatched",
+            "PlateFaceAssociation" => "PlateFaceMatched",
+            "PlatePalmAssociation" => "PlatePalmMatched",
+            "FacePalmAssociation" => "FacePalmMatched",
+            "PlateOnly" => "PlateDetected",
+            "FaceRecognition" => Known(result, "face") ? "FaceRecognized" : "FaceUnknown",
             _ => Known(result, "palm") ? "PalmRecognized" : "PalmUnknown"
         };
         return result;
@@ -141,7 +152,8 @@ public static class ScenarioEngine
         if (!key.StartsWith(prefix, StringComparison.Ordinal)) return key;
         try
         {
-            if (JsonNode.Parse(key[prefix.Length..]) is not JsonArray parts || parts.Count != 3) return key;
+            if (JsonNode.Parse(key[prefix.Length..]) is not JsonArray parts || parts.Count != 3)
+                return key;
             parts[0] = "";
             return prefix + parts.ToJsonString();
         }
@@ -165,7 +177,9 @@ public static class ScenarioEngine
     }
 
     private static bool Known(DetectionEventEnvelope item, string kind) => Text(item.Components[kind], "recognitionStatus") == "Matched";
+
     private static string Text(JsonObject source, string name) => source[name]?.ToString() ?? "";
+
     private static string Identity(JsonObject component) => Text(component, "kind").Equals("Plate", StringComparison.OrdinalIgnoreCase) ? Text(component, "plateText") :
         component["recognition"]?["personId"]?.ToString() ?? component["repeatIdentity"]?.ToString() ??
         (component["trackId"] is not null ? $"track:{Text(component, "trackingSessionId")}:{Text(component, "processingTaskId")}:{Text(component, "trackId")}" :

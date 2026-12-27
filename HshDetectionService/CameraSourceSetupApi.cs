@@ -37,8 +37,12 @@ internal static class CameraSourceSetupApi
         public override string ToString() => nameof(SourceTestRequest);
     }
 
-    private static async Task<IResult> TestAsync(SourceTestRequest request, DetectionRuntimeHost host,
-        ParkingMonitor parking, HttpContext context, CancellationToken cancellationToken)
+    private static async Task<IResult> TestAsync(
+        SourceTestRequest request,
+        DetectionRuntimeHost host,
+        ParkingMonitor parking,
+        HttpContext context,
+        CancellationToken cancellationToken)
     {
         context.Response.Headers.CacheControl = "no-store";
         string source = request.SourceUrl?.Trim() ?? "";

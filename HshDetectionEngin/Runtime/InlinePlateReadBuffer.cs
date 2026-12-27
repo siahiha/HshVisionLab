@@ -12,8 +12,14 @@ internal sealed class InlinePlateReadBuffer : IDisposable
     private readonly Dictionary<Guid, Sample> _pending = [];
     private long _bytes;
 
-    private sealed record Sample(AnalysisDetection Detection, Mat Frame, DateTime ObservedAt, long Sequence, long Deadline,
-        long Bytes, bool HadAnotherRead);
+    private sealed record Sample(
+        AnalysisDetection Detection,
+        Mat Frame,
+        DateTime ObservedAt,
+        long Sequence,
+        long Deadline,
+        long Bytes,
+        bool HadAnotherRead);
 
     public bool CanPublish(AnalysisDetection detection, Mat source, DateTime observedAt, long sequence, long now)
     {
@@ -50,7 +56,9 @@ internal sealed class InlinePlateReadBuffer : IDisposable
                 {
                     var metadata = new Dictionary<string, object?>(result.Metadata!)
                     {
-                        ["Accepted"] = true, ["RejectionReason"] = null, ["TextValid"] = true
+                        ["Accepted"] = true,
+                        ["RejectionReason"] = null,
+                        ["TextValid"] = true
                     };
                     result = result with { Metadata = metadata };
                 }

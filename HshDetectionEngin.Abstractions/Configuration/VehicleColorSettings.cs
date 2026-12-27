@@ -27,6 +27,7 @@ public sealed class VehicleColorSettings
     public float MinimumRegionCoverage { get; set; } = .80f;
     public float ModelConfidence { get; set; } = .60f;
     public float ModelMinimumMargin { get; set; } = .15f;
+
     public VehicleColorSettings Clone() => (VehicleColorSettings)MemberwiseClone();
 
     public void Validate()

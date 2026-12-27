@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 using Emgu.CV;
 using Emgu.CV.CvEnum;
 using Emgu.CV.Structure;
@@ -56,7 +55,7 @@ internal sealed class CnnPlateRecognizer : IPlateTextRecognizer
         _session = new InferenceSession(modelPath, sessionOptions);
         string inputName = _session.InputNames.First();
         _outputNames = _session.OutputNames.ToArray();
-        _labels = LoadLabels(metadataPath ?? modelPath);
+        _labels = PlateOcrLabels.LoadOrDefault(metadataPath ?? modelPath, FallbackLabels);
         _inputTensor = OrtValue.CreateTensorValueFromMemory(_inputBuffer, [1, 1, InputSize, InputSize]);
         _inputs = new Dictionary<string, OrtValue>(1) { [inputName] = _inputTensor };
     }
@@ -76,7 +75,11 @@ internal sealed class CnnPlateRecognizer : IPlateTextRecognizer
                 PrepareInput(glyph);
                 using var outputs = _session.Run(_runOptions, _inputs, _outputNames);
                 OrtValue output = null!;
-                foreach (var value in outputs) { output = value; break; }
+                foreach (var value in outputs)
+                {
+                    output = value;
+                    break;
+                }
                 ReadOnlySpan<float> logits = output.GetTensorDataAsSpan<float>();
                 probabilities.Add(Softmax(logits));
             }
@@ -125,7 +128,11 @@ internal sealed class CnnPlateRecognizer : IPlateTextRecognizer
         {
             int ink = 0;
             for (int y = 0; y < NormalizedHeight; y++) if (data[y, x, 0] > 0) ink++;
-            if (ink > minimumInk && !active) { start = x; active = true; }
+            if (ink > minimumInk && !active)
+            {
+                start = x;
+                active = true;
+            }
             if (ink <= minimumInk && active)
             {
                 bands.Add((start, x));
@@ -144,8 +151,16 @@ internal sealed class CnnPlateRecognizer : IPlateTextRecognizer
             {
                 bool hasInk = false;
                 for (int x = startBand; x < endBand; x++)
-                    if (data[y, x, 0] > 0) { hasInk = true; break; }
-                if (hasInk) { top = Math.Min(top, y); bottom = Math.Max(bottom, y); }
+                    if (data[y, x, 0] > 0)
+                    {
+                        hasInk = true;
+                        break;
+                    }
+                if (hasInk)
+                {
+                    top = Math.Min(top, y);
+                    bottom = Math.Max(bottom, y);
+                }
             }
             if (bottom < top || bottom - top + 1 < NormalizedHeight * .18) continue;
             int glyphWidth = endBand - startBand;
@@ -197,7 +212,11 @@ internal sealed class CnnPlateRecognizer : IPlateTextRecognizer
         {
             float digitBest = digits.Max(index => probabilities[i][index]);
             float letterBest = letters.Max(index => probabilities[i][index]);
-            if (letterBest - digitBest > bestMargin) { bestMargin = letterBest - digitBest; letterPosition = i; }
+            if (letterBest - digitBest > bestMargin)
+            {
+                bestMargin = letterBest - digitBest;
+                letterPosition = i;
+            }
         }
 
         var characters = new List<PlateOcrCharacter>(probabilities.Count);
@@ -211,18 +230,6 @@ internal sealed class CnnPlateRecognizer : IPlateTextRecognizer
             string.Concat(characters.Select(character => character.Symbol)),
             characters.Count == 0 ? 0 : characters.Average(character => character.Confidence),
             characters);
-    }
-
-    private static string[] LoadLabels(string modelPath)
-    {
-        string sidecar = Path.ChangeExtension(modelPath, ".labels.json");
-        if (!File.Exists(sidecar)) return FallbackLabels;
-        try
-        {
-            string[]? labels = JsonSerializer.Deserialize<string[]>(File.ReadAllText(sidecar));
-            return labels is { Length: > 0 } ? labels : FallbackLabels;
-        }
-        catch { return FallbackLabels; }
     }
 
     public void Dispose()

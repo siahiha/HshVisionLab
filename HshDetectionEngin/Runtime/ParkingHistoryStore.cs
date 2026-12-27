@@ -3,25 +3,6 @@ using Microsoft.Data.Sqlite;
 
 namespace HshDetectionEngin;
 
-public sealed record ParkingHistoryEvent(long Sequence, string Id, string CameraId, string CameraName,
-    string SpotId, string SpotName, string State, DateTime FirstObservedAtUtc, DateTime ConfirmedAtUtc,
-    string PeriodId, bool HasPhoto, string TargetType = ParkingTarget.Vehicle);
-
-public sealed record ParkingHistoryPage(IReadOnlyList<ParkingHistoryEvent> Items, long? NextBefore);
-
-public sealed record ParkingPresencePeriod(string PeriodId, string SpotId, string SpotName, string TargetType,
-    DateTime? ArrivalUtc, DateTime? DepartureUtc, long? DurationMs, long SpotTotalMs);
-public sealed record ParkingPresencePage(IReadOnlyList<ParkingPresencePeriod> Items, long Through, long? NextOffset, long TotalMs);
-
-public sealed record ParkingPresenceGroup(string SpotId, string SpotName, long TotalMs);
-public sealed record ParkingPresenceGroupPage(IReadOnlyList<ParkingPresenceGroup> Items, long Through, long? NextOffset, long TotalMs);
-
-public enum ParkingMergeMode { None, ShortEmpty, ShortOccupied, Both }
-public readonly record struct ParkingPresenceMerge(ParkingMergeMode Mode, int Minutes)
-{
-    public const int DefaultMinutes = 5;
-}
-
 public sealed class ParkingHistoryStore
 {
     private const string CreateCheckpoints = """
@@ -124,7 +105,8 @@ public sealed class ParkingHistoryStore
             throw new ArgumentException("Expected a confirmed parking state.", nameof(observation));
         DateTime first = observation.FirstObservedAtUtc.ToUniversalTime();
         DateTime confirmed = observation.ConfirmedAtUtc.ToUniversalTime();
-        if (first > confirmed) throw new ArgumentException("Invalid parking observation times.", nameof(observation));
+        if (first > confirmed)
+            throw new ArgumentException("Invalid parking observation times.", nameof(observation));
         string confirmation = confirmed.ToString("O", CultureInfo.InvariantCulture);
 
         using var connection = Open();
@@ -213,8 +195,12 @@ public sealed class ParkingHistoryStore
         command.Parameters.AddWithValue("$until", (object?)untilUtc?.UtcDateTime.ToString("O", CultureInfo.InvariantCulture) ?? DBNull.Value);
     }
 
-    public ParkingHistoryPage Read(string cameraId, long? before = null, int limit = 50,
-        DateTimeOffset? fromUtc = null, DateTimeOffset? untilUtc = null)
+    public ParkingHistoryPage Read(
+        string cameraId,
+        long? before = null,
+        int limit = 50,
+        DateTimeOffset? fromUtc = null,
+        DateTimeOffset? untilUtc = null)
     {
         limit = Math.Clamp(limit, 1, 100);
         using var connection = Open();
@@ -243,8 +229,15 @@ public sealed class ParkingHistoryStore
         return new(items, null);
     }
 
-    public ParkingPresencePage ReadPresence(string cameraId, long offset = 0, long? through = null, int limit = 50,
-        DateTimeOffset? fromUtc = null, DateTimeOffset? untilUtc = null, string? spotId = null, ParkingPresenceMerge merge = default)
+    public ParkingPresencePage ReadPresence(
+        string cameraId,
+        long offset = 0,
+        long? through = null,
+        int limit = 50,
+        DateTimeOffset? fromUtc = null,
+        DateTimeOffset? untilUtc = null,
+        string? spotId = null,
+        ParkingPresenceMerge merge = default)
     {
         const string query = """
             , page AS (
@@ -263,8 +256,14 @@ public sealed class ParkingHistoryStore
         return new(page.Items, page.Through, page.NextOffset, page.TotalMs);
     }
 
-    public ParkingPresenceGroupPage ReadPresenceGroups(string cameraId, long offset = 0, long? through = null, int limit = 50,
-        DateTimeOffset? fromUtc = null, DateTimeOffset? untilUtc = null, ParkingPresenceMerge merge = default)
+    public ParkingPresenceGroupPage ReadPresenceGroups(
+        string cameraId,
+        long offset = 0,
+        long? through = null,
+        int limit = 50,
+        DateTimeOffset? fromUtc = null,
+        DateTimeOffset? untilUtc = null,
+        ParkingPresenceMerge merge = default)
     {
         const string query = """
             , spot_names AS (
@@ -285,8 +284,16 @@ public sealed class ParkingHistoryStore
     }
 
     private (List<T> Items, long Through, long? NextOffset, long TotalMs) QueryPresence<T>(
-        string cameraId, long offset, long? through, int limit, DateTimeOffset? fromUtc, DateTimeOffset? untilUtc,
-        string? spotId, ParkingPresenceMerge merge, string query, Func<SqliteDataReader, T> readItem)
+        string cameraId,
+        long offset,
+        long? through,
+        int limit,
+        DateTimeOffset? fromUtc,
+        DateTimeOffset? untilUtc,
+        string? spotId,
+        ParkingPresenceMerge merge,
+        string query,
+        Func<SqliteDataReader, T> readItem)
     {
         offset = Math.Max(0, offset);
         limit = Math.Clamp(limit, 1, 100);
@@ -298,12 +305,8 @@ public sealed class ParkingHistoryStore
         command.CommandText = "SELECT COALESCE(MAX(sequence),0) FROM parking_spot_events WHERE camera_id=$camera";
         long snapshot = (long)command.ExecuteScalar()!;
         snapshot = Math.Clamp(through ?? snapshot, 0, snapshot);
-        connection.CreateFunction<string?, string?, long?>("presence_ms", (start, end) =>
-        {
-            if (start is null || end is null) return null;
-            long ticks = (ParseUtc(end) - ParseUtc(start)).Ticks;
-            return ticks < 0 ? null : ticks / TimeSpan.TicksPerMillisecond;
-        }, isDeterministic: true);
+        connection.CreateFunction<string?, string?, long?>("presence_ms", PresenceMilliseconds, isDeterministic: true);
+
         string spotFilter = spotId is null ? "" : "AND spot_id=$spot";
         if (spotId is not null) command.Parameters.AddWithValue("$spot", spotId);
         bool merging = merge.Mode != ParkingMergeMode.None && merge.Minutes > 0;
@@ -313,27 +316,8 @@ public sealed class ParkingHistoryStore
             command.Parameters.AddWithValue("$mergeEmpty", merge.Mode is ParkingMergeMode.ShortEmpty or ParkingMergeMode.Both);
             command.Parameters.AddWithValue("$mergeOccupied", merge.Mode is ParkingMergeMode.ShortOccupied or ParkingMergeMode.Both);
         }
-        // SQLite takes spot_name from the row with MAX(sequence) in each names group.
-        command.CommandText = $"""
-            WITH events AS (
-                SELECT sequence,spot_id,spot_name,target_type,period_id,state,first_observed_at_utc
-                FROM parking_spot_events WHERE camera_id=$camera AND sequence <= $through {spotFilter}
-            ), names AS (
-                SELECT spot_id,target_type,spot_name,MAX(sequence) FROM events GROUP BY spot_id,target_type
-            ), { (merging ? MergedPresenceEvents : "") } periods AS (
-                SELECT spot_id,target_type,period_id,MAX(sequence) AS last_sequence,
-                    MIN(CASE WHEN state='occupied' THEN first_observed_at_utc END) AS arrival,
-                    MAX(CASE WHEN state='empty' THEN first_observed_at_utc END) AS departure
-                FROM {(merging ? "merged_events" : "events")} GROUP BY spot_id,target_type,period_id
-            ), durations AS (
-                SELECT *,presence_ms(CASE WHEN arrival < $from THEN $from ELSE arrival END,
-                                     CASE WHEN departure > $until THEN $until ELSE departure END) AS ms
-                FROM periods
-                WHERE ($until IS NULL OR COALESCE(arrival,departure) < $until)
-                  AND ($from IS NULL OR departure > $from OR COALESCE(arrival,departure) >= $from
-                    OR (departure IS NULL AND $from <= $now))
-            )
-            """ + query;
+
+        command.CommandText = BuildPresenceQuery(spotFilter, merging, query);
         BindRange(command, fromUtc, untilUtc);
         command.Parameters.AddWithValue("$through", snapshot);
         command.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
@@ -350,6 +334,38 @@ public sealed class ParkingHistoryStore
             items.Add(readItem(reader));
         }
         return (items, snapshot, null, total);
+    }
+
+    private static long? PresenceMilliseconds(string? start, string? end)
+    {
+        if (start is null || end is null) return null;
+        long ticks = (ParseUtc(end) - ParseUtc(start)).Ticks;
+        return ticks < 0 ? null : ticks / TimeSpan.TicksPerMillisecond;
+    }
+
+    private static string BuildPresenceQuery(string spotFilter, bool merging, string query)
+    {
+        // SQLite takes spot_name from the row with MAX(sequence) in each names group.
+        return $"""
+            WITH events AS (
+                SELECT sequence,spot_id,spot_name,target_type,period_id,state,first_observed_at_utc
+                FROM parking_spot_events WHERE camera_id=$camera AND sequence <= $through {spotFilter}
+            ), names AS (
+                SELECT spot_id,target_type,spot_name,MAX(sequence) FROM events GROUP BY spot_id,target_type
+            ), {(merging ? MergedPresenceEvents : "")} periods AS (
+                SELECT spot_id,target_type,period_id,MAX(sequence) AS last_sequence,
+                    MIN(CASE WHEN state='occupied' THEN first_observed_at_utc END) AS arrival,
+                    MAX(CASE WHEN state='empty' THEN first_observed_at_utc END) AS departure
+                FROM {(merging ? "merged_events" : "events")} GROUP BY spot_id,target_type,period_id
+            ), durations AS (
+                SELECT *,presence_ms(CASE WHEN arrival < $from THEN $from ELSE arrival END,
+                                     CASE WHEN departure > $until THEN $until ELSE departure END) AS ms
+                FROM periods
+                WHERE ($until IS NULL OR COALESCE(arrival,departure) < $until)
+                  AND ($from IS NULL OR departure > $from OR COALESCE(arrival,departure) >= $from
+                    OR (departure IS NULL AND $from <= $now))
+            )
+            """ + query;
     }
 
     // Break the sequence at missing or out-of-order transitions. Within a continuous

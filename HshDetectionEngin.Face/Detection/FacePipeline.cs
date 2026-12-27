@@ -10,25 +10,6 @@ using Microsoft.ML.OnnxRuntime;
 
 namespace HshDetectionEngin.Face;
 
-public sealed class FacePipelineOptions
-{
-    public int InputWidth { get; init; } = 320;
-    public int InputHeight { get; init; } = 320;
-    public float ConfidenceThreshold { get; set; } = 0.8f;
-    public float MatchIouThreshold { get; set; } = 0.25f;
-    public int MaxMisses { get; set; } = 10;
-    public FacePreprocessingMode Preprocessing { get; set; } = FacePreprocessingMode.None;
-    public int MaxFps { get; set; } = 8;
-    /// <summary>ONNX Runtime CPU intra-op thread count for YuNet and SFace sessions.</summary>
-    public int Threads { get; set; } = 1;
-    public float NmsThreshold { get; set; } = 0.3f;
-    public int TopK { get; set; } = 5000;
-    public float UnknownMatchThreshold { get; set; } = 0.35f;
-    public bool TrackOnly { get; set; }
-}
-
-public sealed record FaceEnrollment(byte[] FaceImage, float[] Embedding, float DetectionConfidence);
-
 /// <summary>YuNet face detection, temporal tracking and optional SFace identity matching.</summary>
 public sealed class FacePipeline : IProcessingPipeline
 {
@@ -81,8 +62,13 @@ public sealed class FacePipeline : IProcessingPipeline
         ? "YuNet Face Detection + Tracking"
         : "YuNet Face Detection + SFace Recognition";
 
-    public FacePipeline(string modelPath, float confidence = 0.8f, FacePipelineOptions? options = null,
-        string? recognitionModelPath = null, FaceDatabase? database = null, float recognitionThreshold = 0.40f,
+    public FacePipeline(
+        string modelPath,
+        float confidence = 0.8f,
+        FacePipelineOptions? options = null,
+        string? recognitionModelPath = null,
+        FaceDatabase? database = null,
+        float recognitionThreshold = 0.40f,
         LicenseValidationResult? license = null)
     {
         LicenseValidator.Require(license, LicensedFeature.Face);
@@ -303,7 +289,11 @@ public sealed class FacePipeline : IProcessingPipeline
             {
                 if (used.Contains(track.Id)) continue;
                 float iou = IoU(track.Bounds, detection.Bounds);
-                if (iou > bestIou) { bestIou = iou; best = track; }
+                if (iou > bestIou)
+                {
+                    bestIou = iou;
+                    best = track;
+                }
             }
 
             best ??= new Track { Id = _nextTrackId++ };
@@ -324,7 +314,8 @@ public sealed class FacePipeline : IProcessingPipeline
     /// <summary>Creates an SFace embedding from an aligned face image for database enrollment.</summary>
     public float[] CreateEmbedding(Mat faceImage)
     {
-        if (_recognitionSession is null) throw new InvalidOperationException("Face recognition is not enabled for this pipeline.");
+        if (_recognitionSession is null)
+            throw new InvalidOperationException("Face recognition is not enabled for this pipeline.");
         if (faceImage.IsEmpty) throw new ArgumentException("Face image is empty.", nameof(faceImage));
         using var aligned = new Mat();
         CvInvoke.Resize(faceImage, aligned, new Size(SFaceModelInputSize, SFaceModelInputSize));
@@ -334,8 +325,10 @@ public sealed class FacePipeline : IProcessingPipeline
     /// <summary>Detects, aligns and encodes the best face in a source image for enrollment.</summary>
     public FaceEnrollment CreateEnrollment(Mat sourceImage)
     {
-        if (_recognitionSession is null) throw new InvalidOperationException("Face recognition is not enabled for this pipeline.");
-        if (sourceImage.IsEmpty) throw new ArgumentException("Face image is empty.", nameof(sourceImage));
+        if (_recognitionSession is null)
+            throw new InvalidOperationException("Face recognition is not enabled for this pipeline.");
+        if (sourceImage.IsEmpty)
+            throw new ArgumentException("Face image is empty.", nameof(sourceImage));
 
         using var preparedImage = FacePreprocessor.Apply(sourceImage, _options.Preprocessing);
         int inputWidth = Math.Max(32, _options.InputWidth);
@@ -348,7 +341,8 @@ public sealed class FacePipeline : IProcessingPipeline
 
         using var outputs = _detectorSession.Run(_detectorRunOptions, _detectorInputs, _detectorOutputNames);
         List<FaceCandidate> faces = DecodeFaces(outputs.ToArray(), detectorImage.Size);
-        if (faces.Count > 1) throw new InvalidDataException("The enrollment image must contain exactly one face.");
+        if (faces.Count > 1)
+            throw new InvalidDataException("The enrollment image must contain exactly one face.");
         FaceCandidate? face = faces.OrderByDescending(x => x.Width * x.Height).FirstOrDefault();
         if (face is null) throw new InvalidDataException("No face was detected in the image.");
 
@@ -360,7 +354,8 @@ public sealed class FacePipeline : IProcessingPipeline
     /// <summary>Detects and registers one cropped/aligned face sample in the SQLite database.</summary>
     public void RegisterIdentity(string name, Mat faceImage, string? databasePath = null, string? sourceFileName = null)
     {
-        if (_database is null) throw new InvalidOperationException("Face database is not enabled for this pipeline.");
+        if (_database is null)
+            throw new InvalidOperationException("Face database is not enabled for this pipeline.");
         FaceEnrollment enrollment = CreateEnrollment(faceImage);
         _database.RegisterSample(name, enrollment.Embedding, enrollment.FaceImage,
             sourceFileName ?? "face.jpg", detectionConfidence: enrollment.DetectionConfidence);
@@ -398,7 +393,8 @@ public sealed class FacePipeline : IProcessingPipeline
 
     internal static Mat AlignCrop(Mat source, IReadOnlyList<PointF> sourcePoints)
     {
-        if (sourcePoints.Count != 5) throw new ArgumentException("Exactly five face landmarks are required.", nameof(sourcePoints));
+        if (sourcePoints.Count != 5)
+            throw new ArgumentException("Exactly five face landmarks are required.", nameof(sourcePoints));
 
         // Same five-point template and similarity transform used by OpenCV's
         // FaceRecognizerSF, kept here so SFace can run through ONNX Runtime.
@@ -425,7 +421,8 @@ public sealed class FacePipeline : IProcessingPipeline
             denominator += sx * sx + sy * sy;
         }
 
-        if (denominator <= double.Epsilon) throw new InvalidDataException("Face landmarks are degenerate.");
+        if (denominator <= double.Epsilon)
+            throw new InvalidDataException("Face landmarks are degenerate.");
         double a = numeratorA / denominator;
         double b = numeratorB / denominator;
         double tx = targetMeanX - (a * sourceMeanX - b * sourceMeanY);
@@ -473,7 +470,8 @@ public sealed class FacePipeline : IProcessingPipeline
             : modelPath;
         try
         {
-            if (!File.Exists(runtimePath)) throw new FileNotFoundException("Face model not found.", runtimePath);
+            if (!File.Exists(runtimePath))
+                throw new FileNotFoundException("Face model not found.", runtimePath);
             using var sessionOptions = new SessionOptions
             {
                 GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
@@ -486,7 +484,8 @@ public sealed class FacePipeline : IProcessingPipeline
         }
         finally
         {
-            if (!string.Equals(runtimePath, modelPath, StringComparison.OrdinalIgnoreCase)) TryDelete(runtimePath);
+            if (!string.Equals(runtimePath, modelPath, StringComparison.OrdinalIgnoreCase))
+                TryDelete(runtimePath);
         }
     }
 
@@ -505,22 +504,12 @@ public sealed class FacePipeline : IProcessingPipeline
         return area / (a.Width * a.Height + b.Width * b.Height - area);
     }
 
-    private static float Cosine(IReadOnlyList<float> a, IReadOnlyList<float> b)
-    {
-        if (a.Count != b.Count || a.Count == 0) return 0;
-        double dot = 0, aa = 0, bb = 0;
-        for (int i = 0; i < a.Count; i++)
-        {
-            dot += a[i] * b[i];
-            aa += a[i] * a[i];
-            bb += b[i] * b[i];
-        }
-        return aa <= 0 || bb <= 0 ? 0 : (float)(dot / Math.Sqrt(aa * bb));
-    }
-
     private static string ShortId(string id) => id.Length > 14 ? id[^8..] : id;
 
-    private static void TryDelete(string path) { try { File.Delete(path); } catch { } }
+    private static void TryDelete(string path)
+    {
+        try { File.Delete(path); } catch { }
+    }
 
     public void Dispose()
     {

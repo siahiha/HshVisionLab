@@ -16,6 +16,7 @@ internal sealed class TrackMotionAnalyzer
         public DateTime? CrossingAt;
         public int Crossings;
     }
+
     private readonly object _gate = new();
     private readonly Dictionary<(AnalysisKind Kind, int Id), State> _tracks = new();
     private Size _size;
@@ -23,16 +24,33 @@ internal sealed class TrackMotionAnalyzer
     private long _generation;
 
     public long Generation { get { lock (_gate) return _generation; } }
-    public void Reset() { lock (_gate) { _generation++; _tracks.Clear(); _lastPrune = default; } }
 
-    public IReadOnlyList<AnalysisDetection> Apply(IReadOnlyList<AnalysisDetection> detections,
-        MotionDirectionSettings settings, Size size, DateTime now, long? expectedGeneration = null)
+    public void Reset()
+    {
+        lock (_gate)
+        {
+            _generation++;
+            _tracks.Clear();
+            _lastPrune = default;
+        }
+    }
+
+    public IReadOnlyList<AnalysisDetection> Apply(
+        IReadOnlyList<AnalysisDetection> detections,
+        MotionDirectionSettings settings,
+        Size size,
+        DateTime now,
+        long? expectedGeneration = null)
     {
         if (!settings.Enabled) return detections;
         lock (_gate)
         {
             if (expectedGeneration.HasValue && expectedGeneration != _generation) return detections;
-            if (size != _size) { _tracks.Clear(); _size = size; }
+            if (size != _size)
+            {
+                _tracks.Clear();
+                _size = size;
+            }
             if ((now - _lastPrune).TotalMilliseconds >= 1000)
             {
                 foreach (var key in _tracks.Where(p => (now - p.Value.LastSeen).TotalMilliseconds > settings.TrackTimeoutMs)
@@ -58,7 +76,8 @@ internal sealed class TrackMotionAnalyzer
         if (!_tracks.TryGetValue(key, out var state) || now < state.LastSeen ||
             (now - state.LastSeen).TotalMilliseconds > settings.TrackTimeoutMs)
         {
-            if (_tracks.Count >= 4096 && !_tracks.ContainsKey(key)) return detection with { Metadata = metadata };
+            if (_tracks.Count >= 4096 && !_tracks.ContainsKey(key))
+                return detection with { Metadata = metadata };
             _tracks[key] = state = new State();
         }
         var center = new PointF(detection.Bounds.X + detection.Bounds.Width * .5f, detection.Bounds.Y + detection.Bounds.Height * .5f);
