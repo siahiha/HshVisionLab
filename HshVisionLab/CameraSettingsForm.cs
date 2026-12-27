@@ -174,6 +174,12 @@ public sealed partial class CameraSettingsForm : Form
         ShowInTaskbar = false;
 
         BuildUi();
+        ConfigurePlateModelNames(_cmbModel);
+        ConfigurePlateModelNames(_cmbCharacterModel, recognitionOnly: true);
+        ConfigureFaceModelNames(_cmbFaceModel);
+        ConfigureFaceModelNames(_cmbFaceRecognitionModel, recognitionOnly: true);
+        ModelComboBoxNames.Configure(_cmbPalmDetectorModel, "PalmDetection");
+        ModelComboBoxNames.Configure(_cmbPalmRecognitionModel, "PalmRecognition");
         UiLocalization.Apply(this);
         LoadValues();
         Shown += (_, _) =>
@@ -292,7 +298,7 @@ public sealed partial class CameraSettingsForm : Form
 
         AddSection(properties, "Face identification");
         AddRow(properties, "Enable identification", ConfigureCheckBox(_chkFaceRecognition));
-        AddRow(properties, "Recognition model (SFace)", ConfigureCombo(_cmbFaceRecognitionModel));
+        AddRow(properties, "Recognition model", ConfigureCombo(_cmbFaceRecognitionModel));
         AddRow(properties, "Known-person threshold", ConfigureNumber(_numFaceRecognitionThreshold, 0.05m, 0.99m, 0.01m, 2));
         AddRow(properties, "Unknown-person match threshold", ConfigureNumber(_numFaceUnknownMatch, 0.05m, 0.99m, 0.01m, 2));
 

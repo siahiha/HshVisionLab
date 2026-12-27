@@ -4,9 +4,20 @@
 
 ## مدل‌ها و تنظیمات
 
+[جدول نام‌های مشترک و قرارداد راهنمای تأخیردار](../docs/MODEL-NAMES.fa.md).
+
+نام‌های نمایشی فارسی و انگلیسی مدل‌ها در فایل مشترک
+`HshDetectionEngin.Abstractions/Models/face-model-names.json` قرار دارند:
+مدل تشخیص معمولی با «چهره‌یاب»، نسخهٔ INT8 با «چهره‌یاب کم‌حجم» و مدل شناسایی
+هویت با «شناسایی چهره» نمایش داده می‌شوند. وب و ویندوز، از جمله ویرایشگر مقصد
+شناسایی، همین نام‌ها را نشان می‌دهند و مقادیر تنظیمات/نام فایل‌ها حفظ می‌شوند.
+طبق درخواست کاربر، نام اصلی مدل فقط پس از ۱۰ ثانیه ماندن موس روی کمبو در
+tooltip دیده می‌شود؛ مسیر و پارامترهای نشانی نمایش داده نمی‌شوند. خروج موس،
+کلیک، تغییر انتخاب یا خروج از صفحه/پنجره، راهنما و انتظار آن را لغو می‌کند.
+
 - YuNet packageها: `Models/face_yunet_2023mar.hshmodel` (FP32) و `Models/face_yunet_2023mar_int8.hshmodel` (CPU سبک‌تر).
 - SFace package: `Models/face_recognition_sface_2021dec.hshmodel` با embedding ورودی 112×112.
-- مدل‌ها باید در Release جداگانه در `Models/Face` یا به‌صورت flat در `Models` کنار executable قرار گیرند؛ build آن‌ها را خودکار کپی نمی‌کند. مسیر قدیمی `Modules/Face/Models` برای سازگاری پشتیبانی می‌شود. در اجرای Debug/Visual Studio، `HshDetectionEngin.Face/Models` نیز fallback است تا مدل‌های repository بدون کپی‌شدن به `bin` قابل تست باشند.
+- پروژه‌های میزبان `HshVisionLab` و `HshDetectionService` سه بستهٔ همراه چهره را در build/publish به `Models/Face` کپی می‌کنند. lookup داخلی، مسیر flat در `Models` و مسیر قدیمی `Modules/Face/Models` را هم برای سازگاری پشتیبانی می‌کند. در اجرای Debug/Visual Studio، `HshDetectionEngin.Face/Models` نیز fallback است تا مدل‌های repository بدون کپی اضافه قابل استفاده باشند. میزبان سفارشی باید بسته‌ها را در یکی از مسیرهای runtime نصب کند.
 - UI مقدار `FaceInputSize` را از catalog مدل می‌گیرد؛ برای packageهای فعلی YuNet که tensor ثابت دارند، فقط `640` معتبر/نمایش‌داده‌شده است. runtime نیز اندازهٔ واقعی مدل را از metadata می‌خواند و ورودی `640×640` می‌سازد؛ مقدارهای قدیمی مانند `320` در فایل‌های legacy ممکن است باقی بمانند اما راه کنترل سرعت مدل فعلی نیستند.
 - `Threads` در `SessionOptions.IntraOpNumThreads` برای sessionهای YuNet و SFace اعمال می‌شود و از تنظیم `Threads` همان آیتم Face می‌آید؛ UI کنترل Threads را هنگام انتخاب آیتم بین بخش‌های Plate و Face sync می‌کند. مقدار سطح دوربین فقط هنگام ساخت آیتم Face جدید به‌عنوان default استفاده می‌شود.
 

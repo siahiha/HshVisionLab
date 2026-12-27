@@ -37,7 +37,13 @@ public sealed record ParkingCamera
     public override string ToString() => Name;
 }
 
-public sealed record ParkingSpot(string Id, string Name, double X, double Y);
+public sealed record ParkingSupportPoint(string Id, double X, double Y);
+public sealed record ParkingSpot(string Id, string Name, double X, double Y)
+{
+    public const int MaximumSupportPoints = 8;
+    // Null also identifies a legacy edit that does not know about support points.
+    public ParkingSupportPoint[]? SupportPoints { get; init; }
+}
 public sealed record ParkingBox(double X, double Y, double Width, double Height, int ClassId, float Confidence)
 {
     public bool Contains(ParkingSpot spot) =>

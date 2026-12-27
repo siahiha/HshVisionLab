@@ -226,7 +226,7 @@ export function CameraConnectionInputs({ kind, value, transport, active, savedAd
         <select value={transport} onChange={event => onTransport(event.target.value)}><option>TCP</option><option>UDP</option></select>
       </label>
       <label className="field wide"><span>{t('نشانی RTSP', 'RTSP address')}</span>
-        <input type="password" dir="ltr" autoComplete="new-password" spellCheck={false} value={value}
+        <input type="text" dir="ltr" autoComplete="off" spellCheck={false} value={value}
           placeholder={savedAddress ? t('نشانی ذخیره شده است', 'Saved source URL') : undefined}
           aria-invalid={invalid} onChange={event => onSource(event.target.value)} />
       </label>

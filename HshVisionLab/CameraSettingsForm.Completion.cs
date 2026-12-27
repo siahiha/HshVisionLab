@@ -13,7 +13,15 @@ public sealed partial class CameraSettingsForm
     private sealed record ExecutionChoice(string Value, string Label) { public override string ToString() => UiLocalization.T(Label); }
     private sealed record DefinitionChoice(RecognitionDefinition Definition)
     {
-        public override string ToString() => $"{Definition.Name} • {Definition.Kind} • {Definition.ModelFile}{(Definition.Enabled ? "" : " [off]")}";
+        public override string ToString()
+        {
+            string model = Definition.Kind == AnalysisKind.Plate
+                ? PlateModelDisplayNames.Get(Definition.ModelFile, UiLocalization.IsPersian, recognitionOnly: true)
+                : Definition.Kind == AnalysisKind.Face
+                    ? FaceModelDisplayNames.Get(Definition.ModelFile, UiLocalization.IsPersian, recognitionOnly: true)
+                : Definition.ModelFile;
+            return $"{Definition.Name} • {UiLocalization.T(Definition.Kind.ToString())} • {model}{(Definition.Enabled ? "" : " [off]")}";
+        }
     }
 
     private void BuildCompletionRouting(TableLayoutPanel table)
@@ -140,6 +148,16 @@ public sealed partial class CameraSettingsForm
         var enabled = new CheckBox { Checked = existing?.Enabled ?? true };
         var supplementaryOcr = new CheckBox { Checked = existing?.SupplementaryOcr ?? true };
         var model = ConfigureCombo(new ComboBox());
+        DelayedModelToolTip.Attach(model, () => kind.SelectedItem?.ToString() is "Plate" or "Face");
+        model.FormattingEnabled = true;
+        model.Format += (_, args) =>
+        {
+            if (args.ListItem is not string file) return;
+            if (kind.SelectedItem?.ToString() == "Plate")
+                args.Value = PlateModelDisplayNames.Get(file, UiLocalization.IsPersian, recognitionOnly: true);
+            else if (kind.SelectedItem?.ToString() == "Face")
+                args.Value = FaceModelDisplayNames.Get(file, UiLocalization.IsPersian, recognitionOnly: true);
+        };
         var confidence = ConfigureNumber(new NumericUpDown(), .01m, 1m, .01m, 2);
         confidence.Value = (decimal)(existing?.Confidence ?? .40f);
         var unknown = ConfigureNumber(new NumericUpDown(), .01m, 1m, .01m, 2);

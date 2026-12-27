@@ -28,6 +28,12 @@ public sealed class MediaMtxWebRtcProxy : IDisposable
             return;
         }
 
+        if (!MediaMtxRuntime.IsPlatformSupported)
+        {
+            context.Response.StatusCode = StatusCodes.Status501NotImplemented;
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(cameraId) || string.IsNullOrWhiteSpace(viewerId) || cameraId.Length > 128 || viewerId.Length > 128)
         {
             await WriteErrorAsync(context, StatusCodes.Status400BadRequest, "cameraId and viewerId are required.").ConfigureAwait(false);

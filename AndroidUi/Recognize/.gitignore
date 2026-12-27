@@ -1,0 +1,12 @@
+.gradle/
+.kotlin/
+.idea/
+**/build/
+local.properties
+*.iml
+captures/
+artifacts/
+!app/src/androidTest/assets/vehicle-bus.jpg
+!app/src/androidTest/assets/iran-car.jpg
+!app/src/androidTest/assets/iran-plate.jpg
+tools/__pycache__/

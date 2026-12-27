@@ -35,9 +35,11 @@
 | `HshDetectionEngin.Licensing` | `HshDetectionEngin.Licensing.dll` | fingerprint دستگاه، درخواست، صدور و اعتبارسنجی لایسنس RSA |
 | `HshDetectionEngin.LicenseRequest` | `HshDetectionEngin.LicenseRequest.exe` | ابزار مشتری برای ساخت درخواست فعال‌سازی |
 | `HshDetectionEngin.LicenseIssuer` | `HshDetectionEngin.LicenseIssuer.exe` | ابزار امن صادرکننده برای مدیریت مشتری و صدور/آرشیو لایسنس |
+| `HshDetectionService` | `HshDetectionService.exe` | میزبان مستقل تشخیص، پایش جایگاه، API، رخداد و پخش وب |
 
 ```text
 HshVisionLab ─────────> Engin, Plate, Face, Palm, Identity, Abstractions
+HshDetectionService ──> Engin, Plate, Face, Palm, Identity, Abstractions, Licensing
 Engin ────────────────> Abstractions, Licensing
 Plate ────────────────> Abstractions
 Face ─────────────────> Abstractions, Licensing
@@ -48,6 +50,8 @@ LicenseIssuer ────────> Licensing
 ```
 
 پوشهٔ `HshDetectionEngin.LicenseTool` یک artifact قدیمی است و عضو solution نیست؛ برای بازسازی یا انتشار از آن استفاده نکنید.
+
+`DetectionManagerUi` پروژهٔ وب مستقل و `AndroidUi/Recognize` پروژهٔ مستقل اندروید هستند؛ هیچ‌کدام عضو solution دات‌نت نیستند. وب فقط API سرویس را مصرف می‌کند. نسخهٔ فعلی اندروید تشخیص خودرو/پلاک/رنگ را محلی اجرا می‌کند و اتصال سرور ندارد. [راهنمای مستقل اندروید](../AndroidUi/Recognize/README.md).
 
 ## 3. قراردادهای پایدار Engine
 
@@ -101,6 +105,8 @@ Windows/Service FrameSource (RTSP مستقیم FFmpeg؛ یک thread decoder؛ ف
 preview از inference مستقل است و فقط برای تصویر قابل مشاهده ساخته می‌شود. سقف ۱۵ FPS با زمان‌بندی متصل به نوبت‌های ثابت حفظ شده است؛ resize با حفظ نسبت ابعاد، متناسب با محل نمایش و حداکثر `1280×720` انجام می‌شود و ورودی inference کوچک نمی‌شود. Matهای preview دوباره استفاده می‌شوند و Bitmap بدون clone به UI منتقل می‌شود. هر دوربین قابل مشاهده فقط یک Bitmap منتظر و یک تصویر نمایشی نگه می‌دارد و تصویر کنارگذاشته‌شده آزاد می‌شود. دوربین مخفی یا پنجرهٔ minimizeشده preview نمی‌سازد، اما capture و inference ادامه دارند. timestamp دریافت پس از decode، آماده‌شدن preview و رسم UI برای آمار محلی با پنجرهٔ ثابت ۱۲۰ نمونه ثبت می‌شوند؛ این سنجه زمان encoder دوربین، شبکه یا decode را پوشش نمی‌دهد. مقایسهٔ واقعی CPU/RAM و تأخیر کامل دوربین قبل و بعد هنوز لازم است.
 
 برای ورودی RTSP، سرویس علاوه بر دریافت مستقیم موتور تشخیص، path مستقل MediaMTX/WHEP برای مرورگر ایجاد می‌کند و Overlay را جداگانه می‌فرستد. مدیریت MediaMTX متعلق به سرویس است. بافر نمونه‌های تکمیل تشخیص Face/Plate در Windows مستقل از دریافت newest-frame است.
+
+پایش جایگاه نیز باید از چرخهٔ عمر صفحه و پنجره مستقل باشد: `ParkingMonitor` از شروع میزبان سرویس و نمونه‌بردار محلی Windows از شروع برنامه اجرا می‌شوند. `ParkingSampler` برای دوربین فعال دارای مدل و با آمادگی معتبر، تقاضای RTSP/USB را در `ParkingFrameHub` حفظ می‌کند؛ یک capture مدیریت‌شدهٔ موجود یا یک decoder مستقل، جدیدترین فریم را تأمین می‌کند. بستن آخرین بیننده نباید به دریافت تک‌عکس و بازکردن مجدد اتصال در هر نوبت برگردد. بدون بیننده JPEG نمایش زنده تولید نشود؛ تقاضا با حذف/غیرفعال‌سازی دوربین یا از دست رفتن آمادگی آزاد و با بازگشت آمادگی خودکار برقرار شود. اولین تأیید در checkpoint ذخیره شود و فقط تغییرهای بعدی تاریخچه بسازند. [قرارداد کامل و آزمون `--parking-background`](PARKING.fa.md)
 
 ROI معتبر حداقل سه نقطه و bounding box حداقل `32×32` دارد. Motion روی تصویر خاکستری `320×180` اجرا می‌شود و بیرون polygon را mask می‌کند. پس از تشخیص حرکت، وضعیت active تا `MotionHoldMs` می‌ماند؛ در حالت idle، `IdleDetectionFps = 0` یعنی inference متوقف است. نرخ فراخوانی runtime با نرخ Active/Idle کنترل می‌شود و هر Plate/Face نیز سقف `MaxFps` مستقل خودش را روی همان آیتم اعمال می‌کند؛ `CameraSettings.MaxFps` فقط default سازگاری برای ساخت آیتم جدید است و سقف پنهان آیتم‌های موجود نیست. با خاموش‌بودن Motion Gate، وضعیت همیشه active است.
 
@@ -216,9 +222,17 @@ UI مقدار `InputSize` را از catalog مدل می‌گیرد و فقط ا�
 
 نمونهٔ قابل ویرایش در `settings.optimized.example.json` است. UI فهرست نوع‌ها و descriptor تنظیمات را از `ProcessingRegistry` می‌گیرد؛ بنابراین برای قابلیت جدید branch مربوط به Plate/Face در `CameraSettingsForm` لازم نیست. Composition Root باید registration قابلیت جدید را اضافه کند و فقط در صورت نیاز به editor اختصاصی، `EditorKey` و wiring همان editor تغییر می‌کند.
 
+### پایش جایگاه و تعریف خودکار
+
+`ParkingCamera` در [ParkingSettings.cs](../HshDetectionEngin.Abstractions/Configuration/ParkingSettings.cs) قرارداد مستقل پایش خودرو/انسان است. `parking.json` محلی Windows و `config/parking.json` سرویس جدا هستند. هر جایگاه یک نقطهٔ اصلی و حداکثر هشت نقطهٔ فرعی دارد؛ اعتبارسنجی، حفظ نقاط فرعی در ویرایش قدیمی و revision از `ParkingStore` خوانده شوند. تأییدهای پُر/خالی پیش‌فرض ۳ و ۲ و مهلت ابهام پیش‌فرض ۳۰ ثانیه است. انتساب یک کادر به بیش از یک جایگاه مجاز نیست؛ نقطهٔ اصلی داخلیِ روشن مقدم است و در نبود آن اکثریت فرعی همان کادر با حداقل دو نقطه تصمیم می‌گیرد.
+
+`ParkingSpotDiscovery` و `ParkingDiscoverySession` تعریف خودکار مشترک Windows/وب را اجرا می‌کنند. حداقل سه مشاهدهٔ موفق و متمایز لازم است؛ نوبت کند یا ناموفق شاهد خالی بودن نیست. نتیجه فقط پیشنهاد روی پیش‌نویس است، جایگاه دیده‌نشده حذف نمی‌شود و پذیرش هندسه با قواعد خود پایش بازپخش می‌شود. در Windows ورودی‌های برچسب/شروع/مدت کنار فرمان نوار پایین قرار دارند و نتیجه در پایان می‌آید؛ وب دیالوگ آغاز و جریان `discover/live` با JPEG، پیشرفت و پیشنهادهای موقت دارد. `discover` پاسخ نهایی JSON را حفظ می‌کند. لغو یا قطع جریان بدون نتیجهٔ نهایی، پیش‌نویس قبلی و تنظیمات ماندگار را حفظ می‌کند.
+
+حداکثر دو بررسی دوربین در جریان‌اند؛ نشست‌های هم‌مدل/هم‌اندازه از `ParkingDetectorPool` استفاده می‌کنند و اجرای هر نشست سری و تک‌رشته‌ای است. مسیر دریافت مستقیم و مالکیت newest-frame حفظ می‌شوند. API تجمیعی `POST /api/v1/parking/spots/status` فقط آخرین وضعیت را با فیلتر دوربین و enum عددی می‌خواند و دریافت/تشخیص را آغاز نمی‌کند. [رفتار و حدود کامل پایش](PARKING.fa.md)، [تنظیمات](CONFIGURATION.md) و [API](service/04-API.md).
+
 ### رفتار رابط کاربری اصلی
 
-- برنامه با عنوان `Camera Management` (در فارسی: «مدیریت دوربین‌ها») به‌صورت maximized و با حداقل اندازهٔ ۹۶۰×۶۲۰ اجرا می‌شود. نوار بالایی شامل دکمه‌های آیکونی `Cameras`، `Save`، `Face database`، `Start All`، `Stop All`، `Thumbnails` و تغییر زبان است؛ متن عملکرد هر دکمه در Tooltip قرار دارد و دکمهٔ `Thumbnails` فقط در نمای بزرگ دوربین ظاهر می‌شود. UI فارسی و انگلیسی دارد؛ انتخاب زبان در `ui-language.txt` کنار executable ذخیره می‌شود و برای اعمال کامل، برنامه restart می‌شود. در فارسی فونت رابط `Tahoma` با اندازهٔ پیش‌فرض ۸ و در انگلیسی `Segoe UI` با اندازهٔ فعلی استفاده می‌شود؛ تیترها و کنترل‌های اختصاصی می‌توانند اندازهٔ خود را حفظ کنند؛ مقادیر فنی مانند `TCP`، `FFmpeg`، نام مدل‌ها و کلیدهای JSON ترجمه نمی‌شوند.
+- برنامه با عنوان `Camera Management` (در فارسی: «مدیریت دوربین‌ها») به‌صورت maximized و با حداقل اندازهٔ ۹۶۰×۶۲۰ اجرا می‌شود. نوار بالایی شامل دکمه‌های آیکونی `Cameras`، `Save`، `Face database`، `Start All`، `Stop All`، `Thumbnails` و تغییر زبان است؛ متن عملکرد هر دکمه در Tooltip قرار دارد و دکمهٔ `Thumbnails` فقط در نمای بزرگ دوربین ظاهر می‌شود. UI فارسی و انگلیسی دارد؛ انتخاب زبان در `ui-language.txt` کنار executable ذخیره می‌شود و برای اعمال کامل، برنامه restart می‌شود. در فارسی فونت رابط `Tahoma` با اندازهٔ پیش‌فرض ۸ و در انگلیسی `Segoe UI` با اندازهٔ فعلی استفاده می‌شود؛ تیترها و کنترل‌های اختصاصی می‌توانند اندازهٔ خود را حفظ کنند؛ نام مدل‌ها در انتخابگرها با نگاشت محلی‌شده نمایش داده می‌شود؛ مقادیر فنی تنظیمات و کلیدهای JSON داخلی حفظ می‌شوند و نام اصلی مدل فقط در راهنمای تأخیردارِ تعریف‌شده در [مرجع نام‌ها](MODEL-NAMES.fa.md) دیده می‌شود.
 - دکمهٔ `Cameras` فرم مستقل و modeless به نام `CameraManagerForm` را باز می‌کند. این فرم دکمهٔ `Add camera` و جدول نام، source، status، FPS و دکمه‌های Start/Stop، Edit و Delete را نشان می‌دهد و عملیات آن را از طریق callback به runtimeهای `MainForm` می‌سپارد. بالای هر tile در نمای چنددوربینه نیز نوار وضعیت و دکمه‌های Start/Stop، Edit و Delete قرار دارد. کلیک روی ردیف، tile، تصویر یا status دوربین را انتخاب می‌کند؛ دوبارکلیک روی tile، تصویر یا status نمای همان دوربین را بزرگ می‌کند.
 - شبکهٔ preview در نمای چنددوربینه بر اساس تعداد دوربین‌ها ۱ ستونه برای یک دوربین، ۲ ستونه تا چهار دوربین، ۳ ستونه تا ۹ دوربین و ۴ ستونه برای تعداد بیشتر است. در نبود دوربین، کد پیام `No cameras configured` و راهنمای قدیمی `Click '+ Add camera' to create the first camera.` را نمایش می‌دهد؛ با توجه به رابط فعلی، افزودن دوربین عملاً از طریق دکمهٔ `Cameras` و سپس `Add camera` انجام می‌شود. عملیات `Start`، `Stop`، `Edit` و `Delete` روی هر tile با دکمه‌های آیکون‌محور کم‌عرض انجام می‌شوند و توضیح آن‌ها در Tooltip قرار دارد.
 - محوطهٔ کاری دو ستون دارد: ستون چپ برای preview و ستون راست با عرض ثابت ۳۹۰ پیکسل برای `Detected events`. بنابراین نسبت ۷۲/۲۸ درصدی بخشی از قرارداد UI نیست. رخدادها به‌صورت کارت شامل تصویر، دوربین، label، confidence و زمان نمایش داده می‌شوند و history UI حداکثر ۱۰۰ کارت دارد. نوار وضعیت نیز state، FPS، زمان inference، resolution و dropped frames را نشان می‌دهد.
@@ -232,6 +246,15 @@ UI مقدار `InputSize` را از catalog مدل می‌گیرد و فقط ا�
 - پنجرهٔ `Similar face samples` threshold پیش‌فرض `0.40`، هماهنگ با threshold شناسایی SFace، و گزینهٔ `Only different people` که به‌صورت پیش‌فرض خاموش است دارد. در حالت پیش‌فرض جفت‌های مشابه متعلق به یک `PersonId` نیز نمایش داده می‌شوند؛ با فعال‌کردن گزینه فقط افراد متفاوت مقایسه می‌شوند. برای هر جفت similarity و اطلاعات دو نمونه نمایش داده می‌شود؛ ادغام شخص دوم در اول فقط تا سقف ۱۰ نمونه انجام می‌شود. export پوشهٔ `FaceSimilarity_yyyyMMdd_HHmmss`، زیرپوشهٔ `Pairs` و فایل `similarity-report.csv` می‌سازد.
 
 ## 8. مدل‌ها، package و انتشار
+
+انتخابگرهای مدل باید مطابق [مرجع نام‌های مدل](MODEL-NAMES.fa.md) ساخته شوند:
+همان نگاشت فارسی/انگلیسی در وب، ویندوز، تنظیمات رنگ و پایش جایگاه استفاده شود؛
+نسخه‌های INT8 «کم‌حجم» و مدل‌های ترکیبی پلاک «پلاک‌خوان کامل» نامیده شوند.
+نام‌های اصلیِ ستون‌های فنی این سند، مقدار تنظیمات و نام package هستند و متن
+عادی کمبو نیستند. نام فایل فقط در tooltip مدل انتخاب‌شده پس از مکث تازهٔ
+۱۰ ثانیه‌ای موس دیده شود. نام مستعار نباید جای مقدار اصلی تنظیمات یا API بنشیند.
+ویرایش فایل‌های نگاشت، ساخت دوبارهٔ خروجی وب و ویندوز را لازم دارد؛ تغییر نام
+نمایشی نباید دریافت تصویر، تعداد sessionها، اجرای مدل یا ورودی آن را عوض کند.
 
 | قابلیت | فایل‌های package در پروژه | مسیر runtime |
 | --- | --- | --- |
@@ -273,6 +296,16 @@ package فعلی مدل header `HSHM0001`، IV شانزده‌بایتی و ciph
 
 ## 10. Build، اجرا و publish
 
+فرمان‌های زیر برای ساخت/اجرای معمول و انتشارند. بررسی موقت باید از مسیر ثابت و مجزای هر پروژه استفاده کند:
+
+```powershell
+dotnet build HshVisionLab.sln --artifacts-path .codex-build/verify --disable-build-servers -m:1 -p:NuGetAudit=false
+dotnet build tests/ScenarioFlow/ScenarioFlow.csproj --artifacts-path .codex-build/verify --disable-build-servers -m:1 -p:NuGetAudit=false
+dotnet .codex-build/verify/bin/ScenarioFlow/debug/ScenarioFlow.dll --parking
+```
+
+پس از بررسی، `HshDetectionEngin.Tools/Clean-Workspace.ps1` را ابتدا برای پیش‌نمایش و سپس با `-Apply` اجرا کنید. build آزمایشی سرویس در حال اجرا را ارتقا نمی‌دهد. [قواعد نگه‌داری workspace](WORKSPACE-MAINTENANCE.md).
+
 ```powershell
 dotnet restore HshVisionLab.sln
 dotnet build HshVisionLab.sln -m:1
@@ -289,6 +322,10 @@ dotnet publish HshVisionLab/HshVisionLab.csproj -c Release -r win-x64 --self-con
 LicenseIssuer، private key، Tools، مدل‌های خام و فایل‌های database داخلی صادرکننده نباید در publish مشتری باشند. LicenseRequest را می‌توان جداگانه برای دریافت درخواست فعال‌سازی به مشتری داد.
 
 ## 11. معیار پذیرش بازسازی
+
+- تمام انتخابگرهای مدل در دو زبان نام مستعار داشته باشند؛ نام اصلی قبل از مکث ۱۰ ثانیه‌ای ظاهر نشود. لغو انتظار، ورود دوباره، مدل سفارشی/ناموجود، جداسازی قابلیت‌ها و حفظ مقادیر ذخیره‌شده با بررسی‌های [مرجع نام‌ها](MODEL-NAMES.fa.md) تأیید شوند.
+- پایش با مرورگر/پنجرهٔ رصد بسته ادامه یابد؛ تعریف خودکار، نقاط فرعی، ابهام، انتساب و API وضعیت با گزینه‌های موجود `--parking-background`، `--parking-discovery`، `--parking-assignment` و `--parking-status` بررسی شوند. تعریف خودکار تا ذخیرهٔ دوربین هیچ تنظیمی را ماندگار نکند.
+- رنگ از کادر کامل خودرو در همان فریم و مستقل از موفقیت OCR بیاید؛ rate limit و cache محدود حفظ شوند و هندسهٔ cache روی فریم تازه رسم نشود. برش بالای پلاک و رد White بر اساس روشنایی بازگردانده نشوند. [قرارداد رنگ](VEHICLE-COLOR-SINGLE-FRAME.fa.md).
 
 - solution شامل همان یازده پروژه باشد و هر سه entry point برنامهٔ Windows با STA اجرا شوند.
 - RTSP، Webcam index `0` و فایل ویدئویی با reconnect کار کنند.
@@ -308,7 +345,10 @@ LicenseIssuer، private key، Tools، مدل‌های خام و فایل‌ها�
 ## 12. نقشهٔ مستندات
 
 - [پیکربندی](CONFIGURATION.md): مرجع فیلدها و نمونهٔ JSON.
+- [پایش جایگاه](PARKING.fa.md): تعریف خودکار، نقاط فرعی، تأییدها، ابهام و تاریخچه.
+- [قرارداد API سرویس](service/04-API.md): مسیرهای مدیریت، پخش، تعریف خودکار و وضعیت تجمیعی.
 - [معماری](ARCHITECTURE.md): مرز ماژول‌ها و جریان مسئولیت.
 - [مدل و بهینه‌سازی](OPTIMIZATION.md): مدل‌ها و قیود عملکرد/امنیت.
+- [نام‌های نمایشی مدل‌ها](MODEL-NAMES.fa.md): جدول نگاشت فارسی/انگلیسی، راهنمای ۱۰ ثانیه‌ای و فرمان‌های بررسی.
 - [عملیات لایسنس](LICENSING.md): گردش کار امن درخواست و صدور.
 - [وضعیت پیاده‌سازی](STATUS.md): مرزهای فعلی و backlog آگاهانه.

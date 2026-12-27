@@ -1,5 +1,13 @@
 # Palm models
 
+Windows and web selectors use the localized aliases in
+`HshDetectionEngin.Abstractions/Models/palm-vehicle-model-names.json`.
+The original filename is available only through the explicitly requested
+ten-second mouse-dwell tooltip; aliases never replace stored model values.
+The optional PPNet entry is named too, but this does not install its package.
+
+See the [shared model-name reference and verification steps](../../docs/MODEL-NAMES.fa.md).
+
 The Palm module accepts only protected `.hshmodel` packages. Put the packages
 beside the deployed application under `Models/Palm` (or under this folder
 during a development run):

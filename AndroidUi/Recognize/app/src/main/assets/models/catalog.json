@@ -1,0 +1,194 @@
+{
+  "schemaVersion": 1,
+  "models": [
+    {
+      "id": "vehicle-detector-lite",
+      "file": "yolox_nano.hshmodel",
+      "source": "HshDetectionEngin/Models/VehicleDetection/yolox_nano.hshmodel",
+      "packageFormat": "HSHM0001",
+      "packageBytes": 3659432,
+      "sha256": "1ed58cf0790e5a6dd8dbe5a3f45cc009d5177f806eebb026dc0be7e835624cb8",
+      "input": {
+        "name": "images",
+        "shape": [
+          1,
+          3,
+          416,
+          416
+        ],
+        "type": "float32"
+      },
+      "outputs": [
+        {
+          "name": "output",
+          "shape": [
+            1,
+            3549,
+            85
+          ],
+          "type": "tensor(float)"
+        }
+      ],
+      "preprocessing": {
+        "order": "BGR",
+        "resize": "top_left_letterbox",
+        "scale": 1.0,
+        "padding": 114
+      },
+      "decoder": "yolox_raw"
+    },
+    {
+      "id": "vehicle-color-lite",
+      "file": "vehicle-attributes-recognition-barrier-0039.hshmodel",
+      "source": "HshDetectionEngin/Models/VehicleColor/vehicle-attributes-recognition-barrier-0039.hshmodel",
+      "packageFormat": "HSHM0001",
+      "packageBytes": 2507064,
+      "sha256": "159af39877cb3001ff40940c40019b035f322c8250d97c8845b928b24a706246",
+      "input": {
+        "name": "input",
+        "shape": [
+          1,
+          3,
+          72,
+          72
+        ],
+        "type": "float32"
+      },
+      "outputs": [
+        {
+          "name": "color",
+          "shape": [
+            1,
+            7,
+            1,
+            1
+          ],
+          "type": "tensor(float)"
+        },
+        {
+          "name": "type",
+          "shape": [
+            1,
+            4,
+            1,
+            1
+          ],
+          "type": "tensor(float)"
+        }
+      ],
+      "preprocessing": {
+        "order": "BGR",
+        "resize": "stretch",
+        "scale": 1.0,
+        "padding": 114
+      },
+      "decoder": "color_probabilities",
+      "colorContract": {
+        "schemaVersion": 1,
+        "inputName": "input",
+        "outputName": "color",
+        "inputWidth": 72,
+        "inputHeight": 72,
+        "colorOrder": "BGR",
+        "scale": 1,
+        "mean": [
+          0,
+          0,
+          0
+        ],
+        "std": [
+          1,
+          1,
+          1
+        ],
+        "outputKind": "Probabilities",
+        "outputOffset": 0,
+        "labels": [
+          "White",
+          "SilverGray",
+          "Yellow",
+          "Red",
+          "Green",
+          "Blue",
+          "Black"
+        ]
+      }
+    },
+    {
+      "id": "plate-detector-lite",
+      "file": "SH_plate_106_108.hshmodel",
+      "source": "HshDetectionEngin.Plate/Models/SH_plate_106_108.hshmodel",
+      "packageFormat": "HSHM0001",
+      "packageBytes": 1058696,
+      "sha256": "07ef60fb06921732914e65b6b0f3503275af80153e6b352d3c9b17f37278585e",
+      "input": {
+        "name": "images",
+        "shape": [
+          1,
+          3,
+          352,
+          416
+        ],
+        "type": "float32"
+      },
+      "outputs": [
+        {
+          "name": "concat_96",
+          "shape": [
+            1,
+            5,
+            3432
+          ],
+          "type": "tensor(float)"
+        }
+      ],
+      "preprocessing": {
+        "order": "RGB",
+        "resize": "stretch",
+        "scale": 0.00392156862745098,
+        "padding": 114
+      },
+      "decoder": "yolo_boxes"
+    },
+    {
+      "id": "plate-ocr-fa-lite",
+      "file": "SH_ocr_fa_107_105.hshmodel",
+      "source": "HshDetectionEngin.Plate/Models/SH_ocr_fa_107_105.hshmodel",
+      "packageFormat": "HSHM0001",
+      "packageBytes": 867368,
+      "sha256": "c32b4b1bc1269a55a6aedcd2350c38558cdf46caf5a32790b4c12de55aad8752",
+      "input": {
+        "name": "images",
+        "shape": [
+          1,
+          3,
+          128,
+          384
+        ],
+        "type": "float32"
+      },
+      "outputs": [
+        {
+          "name": "concat_96",
+          "shape": [
+            1,
+            38,
+            1152
+          ],
+          "type": "tensor(float)"
+        }
+      ],
+      "preprocessing": {
+        "order": "RGB",
+        "resize": "stretch",
+        "scale": 0.00392156862745098,
+        "padding": 114
+      },
+      "decoder": "satpa_yolo"
+    }
+  ],
+  "unavailableCapabilities": [
+    "vehicle_make",
+    "vehicle_model"
+  ]
+}

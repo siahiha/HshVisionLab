@@ -26,15 +26,27 @@ internal sealed record ParkingSource(string Kind, string Address, string Transpo
 
 internal sealed record ParkingSourceFrame(Mat Image, long Session, long Sequence, DateTime CapturedUtc);
 
+// A successful dequeue owns a newly decoded frame even if a parked scene has
+// identical pixels. Negative session IDs cannot collide with managed cameras.
+internal sealed class ParkingDecodedFrameClock
+{
+    private static long _nextSession;
+    private readonly long _session = -Interlocked.Increment(ref _nextSession);
+    private long _sequence;
+    public ParkingSourceFrame Next(Mat image) => new(image, _session, Interlocked.Increment(ref _sequence), DateTime.UtcNow);
+}
+
 // A source has one capture owner for its live viewers and periodic sample requests.
 internal sealed class ParkingFrameHub(Func<string, CameraRuntime?> findSharedCamera, CancellationToken lifetime,
     Func<string, string, CameraRuntime?>? findRunningCamera = null,
-    Func<string, string?>? resolveUsbAlias = null)
+    Func<string, string?>? resolveUsbAlias = null,
+    Func<IFrameSource>? createDecoder = null)
 {
     private sealed class Feed(ParkingSource source)
     {
         public ParkingSource Source { get; } = source;
         public int Viewers;
+        public bool Monitored;
         public int ReconnectDelayMs = 3000;
         public ParkingLiveFrame? Latest;
         public TaskCompletionSource Changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -45,6 +57,34 @@ internal sealed class ParkingFrameHub(Func<string, CameraRuntime?> findSharedCam
     private readonly object _gate = new();
     private readonly Dictionary<ParkingSource, Feed> _feeds = [];
     private long _sequence;
+
+    // Scheduled monitoring owns the stream independently of any browser/window.
+    // No preview is encoded for this demand; the decoder retains only its newest frame.
+    public async ValueTask SetMonitoringAsync(IReadOnlyList<ParkingCamera> cameras)
+    {
+        var retained = new HashSet<Feed>();
+        foreach (var camera in cameras)
+        {
+            if (!camera.Enabled || string.IsNullOrWhiteSpace(camera.Model) || camera.SourceKind is not ("rtsp" or "usb")) continue;
+            var source = ParkingSource.From(camera);
+            if (source.Address.Length == 0) continue;
+            var feed = await WithFeedKeyAsync(source, key =>
+            {
+                var active = GetFeed(key);
+                active.Monitored = true;
+                active.ReconnectDelayMs = Math.Clamp(camera.ReconnectDelaySec, 1, 120) * 1000;
+                return active;
+            }).ConfigureAwait(false);
+            retained.Add(feed);
+        }
+        lock (_gate)
+            foreach (var feed in _feeds.Values)
+                if (!retained.Contains(feed))
+                {
+                    feed.Monitored = false;
+                    feed.RetryWait?.TrySetResult();
+                }
+    }
 
     public async Task<ParkingSourceFrame?> ReadAsync(ParkingSource source)
     {
@@ -148,7 +188,8 @@ internal sealed class ParkingFrameHub(Func<string, CameraRuntime?> findSharedCam
 
     private async Task PumpAsync(Feed feed)
     {
-        FrameSource? decoder = null;
+        IFrameSource? decoder = null;
+        ParkingDecodedFrameClock? decodedFrames = null;
         CameraRuntime? managed = null;
         long nextLookup = 0;
         try
@@ -156,13 +197,15 @@ internal sealed class ParkingFrameHub(Func<string, CameraRuntime?> findSharedCam
             while (!lifetime.IsCancellationRequested)
             {
                 bool watched;
+                bool monitored;
                 bool hasReads;
                 lock (_gate)
                 {
                     watched = feed.Viewers != 0;
+                    monitored = feed.Monitored;
                     hasReads = feed.Reads.Count != 0;
                 }
-                if (!watched && !hasReads) break;
+                if (!watched && !monitored && !hasReads) break;
                 var started = Environment.TickCount64;
                 ParkingSourceFrame? frame = null;
                 try
@@ -179,18 +222,20 @@ internal sealed class ParkingFrameHub(Func<string, CameraRuntime?> findSharedCam
                     {
                         decoder?.Dispose();
                         decoder = null;
-                        frame = await ReadSharedFrameAsync(managed).ConfigureAwait(false);
+                        if (watched || hasReads)
+                            frame = await ReadSharedFrameAsync(managed).ConfigureAwait(false);
                     }
-                    else if (stream && (watched || decoder is not null))
+                    else if (stream && (monitored || watched || decoder is not null))
                     {
                         if (decoder is null)
                         {
-                            decoder = new FrameSource();
+                            decoder = createDecoder?.Invoke() ?? new FrameSource();
+                            decodedFrames = new();
                             decoder.Configure(source.Address, source.Transport, feed.ReconnectDelayMs);
                             decoder.Start();
                         }
-                        if (decoder.TryDequeueFrame(out Mat image, hasReads ? 5000 : 350, lifetime))
-                            frame = new(image, 0, 0, DateTime.UtcNow);
+                        if ((watched || hasReads) && decoder.TryDequeueFrame(out Mat image, hasReads ? 5000 : 350, lifetime))
+                            frame = decodedFrames!.Next(image);
                     }
                     else if (source.Kind != "shared")
                     {
@@ -204,10 +249,10 @@ internal sealed class ParkingFrameHub(Func<string, CameraRuntime?> findSharedCam
                 catch (Exception) { /* Native read/encode errors can include a private source URL. */ }
                 finally
                 {
-                    CompleteReads(feed, frame);
+                    if (watched || hasReads) CompleteReads(feed, frame);
                 }
 
-                if (!watched) continue;
+                if (!watched && !monitored) continue;
                 if (frame is null && feed.Source.Kind == "snapshot")
                 {
                     Task wait;
@@ -222,7 +267,7 @@ internal sealed class ParkingFrameHub(Func<string, CameraRuntime?> findSharedCam
                     finally { lock (_gate) feed.RetryWait = null; }
                     continue;
                 }
-                int period = frame is null || feed.Source.Kind == "snapshot" ? 500 : 67;
+                int period = !watched ? 150 : frame is null || feed.Source.Kind == "snapshot" ? 500 : 67;
                 int delay = (int)Math.Max(0, period - (Environment.TickCount64 - started));
                 if (delay > 0) await Task.Delay(delay, lifetime).ConfigureAwait(false);
             }
@@ -234,7 +279,7 @@ internal sealed class ParkingFrameHub(Func<string, CameraRuntime?> findSharedCam
             lock (_gate)
             {
                 // Demand may arrive while the final native read is unwinding.
-                if (!lifetime.IsCancellationRequested && (feed.Viewers > 0 || feed.Reads.Count > 0))
+                if (!lifetime.IsCancellationRequested && (feed.Monitored || feed.Viewers > 0 || feed.Reads.Count > 0))
                     _ = Task.Run(() => PumpAsync(feed));
                 else
                 {

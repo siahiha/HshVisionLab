@@ -1,6 +1,6 @@
 namespace HshVisionLab;
 
-internal sealed class ParkingForm : Form
+internal sealed partial class ParkingForm : Form
 {
     private readonly ParkingStore _store;
     private readonly ParkingSampler _sampler;
@@ -87,6 +87,7 @@ internal sealed class ParkingForm : Form
         _fields.ColumnStyles.Add(new(SizeType.Percent, 50));
         AddField("Monitoring type", "نوع رصد", _target, 0, 0);
         _modelLabel = AddField("Vehicle detection model", "مدل تشخیص خودرو", _models, 2, 0);
+        ModelComboBoxNames.Configure(_models, "VehicleDetection");
         AddField("Interval (s)", "فاصلهٔ بررسی (ثانیه)", _interval, 0, 1);
         AddField("Confidence", "حداقل اطمینان", _confidence, 2, 1);
         _occupiedLabel = AddField("Checks to confirm occupied", "تعداد بررسی برای تأیید پُر شدن", _occupiedConfirmations, 0, 2);
@@ -111,6 +112,7 @@ internal sealed class ParkingForm : Form
         _target.SelectedIndexChanged += (_, _) => { SetTargetLabels(); InvalidatePreview(); };
         _place.BackColor = Color.FromArgb(0, 100, 170);
         _refresh = Command(_footer, "Refresh image", "تازه‌سازی تصویر", async () => await RefreshDraftAsync());
+        InitializeDiscovery();
         _spotPicker.Width = 105;
         _spotPicker.AccessibleName = L("Spot", "جایگاه");
         _spotPicker.SelectionChangeCommitted += (_, _) =>
@@ -123,7 +125,7 @@ internal sealed class ParkingForm : Form
         _cancel = Command(_footer, "Cancel", "انصراف", EndEdit);
         _canvas.AddRequested += AddSpot;
         _canvas.SpotRequested += OpenSpot;
-        _canvas.NameAccepted += () => { if (FinishName()) _canvas.Focus(); };
+        _canvas.NameAccepted += () => { if (FinishName()) { _canvas.SelectSpot(null); _canvas.Focus(); } };
         _canvas.NameCancelled += CancelName;
         _canvas.SelectionChanged += UpdateCommands;
         _workspace.Controls.Add(_canvas);
@@ -438,6 +440,7 @@ internal sealed class ParkingForm : Form
         _spotPicker.Visible = editing && showSpots && _canvas.Spots.Count > 0;
         _spotPicker.SelectedItem = _spotPicker.Items.Cast<ChoiceItem>().FirstOrDefault(s => s.Id == _canvas.SelectedId);
         _refresh.Enabled = editing && _preview is null;
+        UpdateDiscoveryCommands(showSpots);
     }
     private void UpdateSpotPicker()
     {
@@ -554,13 +557,14 @@ internal sealed class ParkingForm : Form
     }
     private void CancelPreview()
     {
+        _discovery?.Cancel();
         var pending = _preview;
         _preview = null;
         pending?.Cancel();
     }
     private async Task RefreshDraftAsync()
     {
-        if (_draft is null || _preview is not null) return;
+        if (_draft is null || _preview is not null || _discovery is not null) return;
         using var request = new CancellationTokenSource();
         _preview = request;
         UpdateCommands();

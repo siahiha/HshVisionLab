@@ -1,0 +1,16 @@
+{
+  "palm_blazepalm_full": { "fa": "کف‌دست‌یاب ۱", "en": "Palm finder 1", "capability": "PalmDetection" },
+  "rtmdet_nano_hand": { "fa": "کف‌دست‌یاب ۲", "en": "Palm finder 2", "capability": "PalmDetection" },
+  "palm_ccnet": { "fa": "شناسایی کف دست ۱", "en": "Palm identification 1", "capability": "PalmRecognition" },
+  "palm_ppnet": { "fa": "شناسایی کف دست ۲", "en": "Palm identification 2", "capability": "PalmRecognition" },
+  "yolox_nano": { "fa": "اشیایاب ۱", "en": "Object finder 1", "capability": "VehicleDetection" },
+  "yolox_nano_640": { "fa": "اشیایاب ۱", "en": "Object finder 1", "capability": "VehicleDetection" },
+  "yolox_nano_960": { "fa": "اشیایاب ۱", "en": "Object finder 1", "capability": "VehicleDetection" },
+  "yolox_s": { "fa": "اشیایاب ۲", "en": "Object finder 2", "capability": "VehicleDetection" },
+  "yolox_s_960": { "fa": "اشیایاب ۲", "en": "Object finder 2", "capability": "VehicleDetection" },
+  "yolox_m": { "fa": "اشیایاب ۳", "en": "Object finder 3", "capability": "VehicleDetection" },
+  "yolox_m_960": { "fa": "اشیایاب ۳", "en": "Object finder 3", "capability": "VehicleDetection" },
+  "vehicle-attributes-recognition-barrier-0039": { "fa": "رنگ‌شناس ۱", "en": "Color reader 1", "capability": "VehicleColor" },
+  "vehicle-attributes-recognition-barrier-0042": { "fa": "رنگ‌شناس ۲", "en": "Color reader 2", "capability": "VehicleColor" },
+  "PP-LCNet_x1_0_vehicle_attribute": { "fa": "رنگ‌شناس ۳", "en": "Color reader 3", "capability": "VehicleColor" }
+}

@@ -14,6 +14,8 @@ import {
 } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { translateText, useLanguage } from "./i18n";
+import { modelDisplayName } from "./modelNames";
+import { useDelayedModelTooltip } from "./useDelayedModelTooltip";
 import { useTheme } from "./theme";
 import {
   Activity,
@@ -28,7 +30,6 @@ import {
   CircleGauge,
   Copy,
   Database,
-  Download,
   Eye,
   FileJson,
   FolderOpen,
@@ -136,7 +137,7 @@ import type {
 const navItems = [
   { to: "/", label: "نمای کلی", icon: LayoutDashboard, end: true },
   { to: "/cameras", label: "مدیریت دوربین‌ها", icon: Camera },
-  { to: "/parking", label: "کنترل جای پارک‌ها", icon: ParkingCircle },
+  { to: "/parking", label: "پایش جایگاه", icon: ParkingCircle },
   { to: "/faces", label: "مدیریت افراد", icon: UsersRound },
   { to: "/events", label: "تاریخچه تشخیص", icon: Archive },
   { to: "/rejected-plates", label: "تشخیص نادرست", icon: ScanLine },
@@ -445,7 +446,6 @@ function App() {
                   : "سرویس نیازمند بررسی"}
               </span>
             </div>
-            <small>HshDetectionService · .NET 8</small>
           </div>
         </aside>
         {mobile && (
@@ -1863,7 +1863,7 @@ function CameraEditor({ id }: { id: string }) {
             <div className="panel-head compact">
               <div>
                 <h3>
-                  {status?.canWhep
+                  {(status?.canLivePreview ?? status?.canWhep)
                     ? "پخش زندهٔ کم‌تأخیر"
                     : "آخرین فریم کامپوزیت‌شده"}
                 </h3>
@@ -1875,7 +1875,7 @@ function CameraEditor({ id }: { id: string }) {
             <RoiCanvas
               cameraId={id}
               roi={roi}
-              live={Boolean(status?.running && status.canWhep && draft.enabled !== false)}
+              live={Boolean(status?.running && (status.canLivePreview ?? status.canWhep) && draft.enabled !== false)}
               enabled={draft.enabled !== false}
               onChange={(next) => roi && updateRoi({ ...roi, points: next })}
             />
@@ -1902,12 +1902,17 @@ function CameraEditor({ id }: { id: string }) {
         </div>
       )}
       {generalOpened && <div hidden={tab !== "general"}>
-        <ActionVisibility active={tab === "general"}><CameraProperties
-          key={detail.data?.sourceUrl}
-          active={tab === "general"}
-          draft={draft}
-          update={update}
-        /></ActionVisibility>
+        <ActionVisibility active={tab === "general"}>
+          <div className="editor-stack">
+            <CameraProperties
+              key={detail.data?.sourceUrl}
+              active={tab === "general"}
+              draft={draft}
+              update={update}
+            />
+            <CameraGeneralOptions draft={draft} update={update} profile={profile} />
+          </div>
+        </ActionVisibility>
       </div>}
       {tab === "processing" && (
         <>
@@ -1922,7 +1927,7 @@ function CameraEditor({ id }: { id: string }) {
           addRoi={addRoi}
           removeRoi={removeRoi}
         />
-        <CameraProcessingOptions draft={draft} update={update} profile={profile} models={models.data ?? []} />
+        <SupplementaryPlateOptions draft={draft} update={update} />
         </>
       )}
     </div>
@@ -2948,19 +2953,15 @@ function CameraProperties({ draft, update, active }: {
   );
 }
 
-function CameraProcessingOptions({
+function CameraGeneralOptions({
   draft,
   update,
   profile,
-  models,
 }: {
   draft: CameraSettings;
   update: (key: string, value: unknown) => void;
   profile: (name: "weak" | "balanced" | "high") => void;
-  models: ModelInfo[];
 }) {
-  const definitions = draft.recognitionDefinitions ?? [];
-  const plateDefinitions = definitions.filter(definition => definition.kind === "Plate");
   return (
     <div className="settings-grid">
       <section className="panel">
@@ -2972,7 +2973,7 @@ function CameraProcessingOptions({
               checked={draft.drawBoxes}
               onChange={(e) => update("drawBoxes", e.target.checked)}
             />
-            <span>نمایش Drawing، ROI و کادر تشخیص</span>
+            <span>نمایش محدوده‌ها و کادر تشخیص</span>
           </label>
           <Field label="مدت نمایش کادر تشخیص (ms)" >
             <input
@@ -2986,22 +2987,10 @@ function CameraProcessingOptions({
           </Field>
         </div>
       </section>
-      {plateDefinitions.length > 0 && <section className="panel">
-        <div className="panel-head"><h3>Supplementary OCR for queued plates</h3></div>
-        <div className="form-grid">
-          {plateDefinitions.map(definition => <label key={definition.id} className="check-field">
-            <input type="checkbox" checked={definition.supplementaryOcr ?? true} onChange={(event) =>
-              update("recognitionDefinitions", definitions.map(item => item.id === definition.id
-                ? { ...item, supplementaryOcr: event.target.checked, revision: item.revision + 1 }
-                : item))} />
-            <span>{definition.name}</span>
-          </label>)}
-        </div>
-      </section>}
       <section className="panel">
         <div className="panel-head">
           <div>
-            <h3>Motion Gate و نرخ‌ها</h3>
+            <h3>فیلتر حرکت و نرخ‌ها</h3>
           </div>
           <Toggle
             checked={draft.motionGateEnabled}
@@ -3065,7 +3054,7 @@ function CameraProcessingOptions({
               }
             />
           </Field>
-          <Field label="Idle detection FPS" hint="0 یعنی توقف inference">
+          <Field label="Idle detection FPS" hint="۰ یعنی توقف تشخیص">
             <input
               type="number"
               min="0"
@@ -3086,33 +3075,39 @@ function CameraProcessingOptions({
         </div>
         <div className="profile-grid">
           <button onClick={() => profile("weak")}>
-            <b>Weak / virtual 6-core</b>
-            <span>INT8 · ۵ FPS · یک thread</span>
+            <b>کم‌مصرف</b>
           </button>
           <button className="recommended" onClick={() => profile("balanced")}>
-            <b>Balanced / normal system</b>
-            <span>پیشنهادی · ۸ FPS · دو thread</span>
+            <b>متعادل</b>
           </button>
           <button onClick={() => profile("high")}>
-            <b>High / realtime</b>
-            <span>۱۵ FPS · چهار thread</span>
+            <b>سریع</b>
           </button>
-        </div>
-        <div className="model-list">
-          <b>مدل‌های قابل انتخاب سرویس</b>
-          {models.slice(0, 8).map((model) => (
-            <span key={model.relativePath}>
-              {model.module} · {model.name}
-            </span>
-          ))}
-          {!models.length && (
-            <small>
-              فهرست مدل در حال حاضر خالی است یا endpoint در دسترس نیست.
-            </small>
-          )}
         </div>
       </section>
     </div>
+  );
+}
+function SupplementaryPlateOptions({ draft, update }: {
+  draft: CameraSettings;
+  update: (key: string, value: unknown) => void;
+}) {
+  const definitions = draft.recognitionDefinitions ?? [];
+  const plateDefinitions = definitions.filter(definition => definition.kind === "Plate");
+  if (!plateDefinitions.length) return null;
+  return (
+    <section className="panel">
+      <div className="panel-head"><h3>خواندن تکمیلی پلاک</h3></div>
+      <div className="form-grid">
+        {plateDefinitions.map(definition => <label key={definition.id} className="check-field">
+          <input type="checkbox" checked={definition.supplementaryOcr ?? true} onChange={(event) =>
+            update("recognitionDefinitions", definitions.map(item => item.id === definition.id
+              ? { ...item, supplementaryOcr: event.target.checked, revision: item.revision + 1 }
+              : item))} />
+          <span>{definition.name}</span>
+        </label>)}
+      </div>
+    </section>
   );
 }
 function ProcessingSettings({
@@ -3336,8 +3331,9 @@ function ModelSelect({
   capability: ModelCapability;
   wide?: boolean;
 }) {
+  const { language } = useLanguage();
   const modelValue = (model: ModelInfo) => model.name || model.relativePath;
-  const modelText = (model: ModelInfo) => model.name || model.relativePath;
+  const modelText = (model: ModelInfo) => modelDisplayName(modelValue(model), language, capability);
   const familyModels = models.filter((model) => isModelForCapability(model, capability));
   // Never fall back to the complete catalog: a detector/recognizer combo must
   // remain scoped to its own modality even when the service returns no match.
@@ -3361,15 +3357,18 @@ function ModelSelect({
         ]
       : available;
   const selectedValue = currentModel ? modelValue(currentModel) : value;
+  const modelTooltip = useDelayedModelTooltip(selectedValue);
   return (
     <Field label={label} wide={wide}>
       <select
-        dir="ltr"
+        {...modelTooltip.triggerProps}
+        dir={language === "fa" ? "rtl" : "ltr"}
+        translate="no"
         value={selectedValue}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={(e) => { modelTooltip.hide(); onChange(e.target.value); }}
       >
         {!options.length && (
-          <option value={value}>{value || "مدلی از سرویس گزارش نشده"}</option>
+          <option value={value}>{language === "fa" ? "مدلی در دسترس نیست" : "No model available"}</option>
         )}
         {options.map((model) => (
           <option key={`${model.module}:${model.relativePath}:${model.name}`} value={modelValue(model)}>
@@ -3377,6 +3376,7 @@ function ModelSelect({
           </option>
         ))}
       </select>
+      {modelTooltip.tooltip}
     </Field>
   );
 }
@@ -3449,8 +3449,6 @@ function TaskEditor({
     maxFps: 2, trackTimeoutMs: 3000, medianFilterEnabled: true, drawSampleRegion: true, ...task.vehicleColor };
   const setColor = (key: keyof typeof color, value: string | number | boolean) =>
     onChange({ ...task, vehicleColor: { ...color, [key]: value } });
-  const selectedColorModel = models.find(model => isModelForCapability(model, "vehicleColor") &&
-    (model.name === color.modelFile || model.relativePath === color.modelFile));
   const [cardExpanded, setCardExpanded] = useState(false);
   useEffect(() => {
     setSectionTab("detection");
@@ -3546,16 +3544,12 @@ function TaskEditor({
           </div>
           <div className="task-fields">
             <ModelSelect label="مدل رنگ" value={color.modelFile} onChange={value => setColor("modelFile", value)} models={models} capability="vehicleColor" wide />
-            {selectedColorModel?.colorContract && <div className="field wide" dir="ltr">
-              {selectedColorModel.inputWidth} × {selectedColorModel.inputHeight} · {selectedColorModel.colorContract.colorOrder}
-              {" · "}{selectedColorModel.colorContract.labels.join(", ")}
-            </div>}
             <ModelSelect label="مدل تشخیص خودرو" value={color.vehicleDetectorModelFile} onChange={value => setColor("vehicleDetectorModelFile", value)} models={models} capability="vehicleDetection" wide />
             <Field label="حداقل اطمینان کادر خودرو"><input type="number" min=".01" max="1" step=".01" value={color.vehicleDetectionConfidence} onChange={e => setColor("vehicleDetectionConfidence", Number(e.target.value))} /></Field>
-            <Field label="Vehicle NMS IoU"><input type="number" min=".01" max="1" step=".01" value={color.vehicleNmsIoU} onChange={e => setColor("vehicleNmsIoU", Number(e.target.value))} /></Field>
+            <Field label="Vehicle box overlap"><input type="number" min=".01" max="1" step=".01" value={color.vehicleNmsIoU} onChange={e => setColor("vehicleNmsIoU", Number(e.target.value))} /></Field>
             <Field label="حداکثر نرخ تحلیل رنگ (FPS)"><input type="number" min="1" max="10" value={color.maxFps} onChange={e => setColor("maxFps", Number(e.target.value))} /></Field>
             <Field label="مهلت ردیابی رنگ (ms)"><input type="number" min="1" max="60000" value={color.trackTimeoutMs} onChange={e => setColor("trackTimeoutMs", Number(e.target.value))} /></Field>
-            <Field label="کاهش نویز تصویر رنگ (Median 3×3)"><Toggle checked={color.medianFilterEnabled} onChange={value => setColor("medianFilterEnabled", value)} /></Field>
+            <Field label="کاهش نویز تصویر رنگ"><Toggle checked={color.medianFilterEnabled} onChange={value => setColor("medianFilterEnabled", value)} /></Field>
             <Field label="نمایش کادر خودرو"><Toggle checked={color.drawSampleRegion} onChange={value => setColor("drawSampleRegion", value)} /></Field>
           </div>
         </div>}
@@ -3803,7 +3797,7 @@ function TaskEditor({
             </div>
             <div className="task-fields">
               <ModelSelect
-                label="Recognition model (SFace)"
+                label="Recognition model"
                 value={s(
                   option(
                     task,
@@ -6242,7 +6236,6 @@ function SettingsPage() {
   const rejectedBoxConfidenceLabel = translateText("حداقل اطمینان کادر برای ثبت پلاک نادرست", language);
   const query = useSettings();
   const caps = useCapabilities();
-  const models = useModels();
   const mutation = useMutation({
     mutationFn: (body: { revision: number; service: ServiceSettings }) => api.saveSettings(body),
     onSuccess: () => void query.refetch(),
@@ -6314,7 +6307,7 @@ function SettingsPage() {
           onClick={() => setTab("capabilities")}
         >
           <CircleGauge size={16} />
-          قابلیت و مدل
+          قابلیت‌ها
         </button>
       </div>
       {tab === "database" && <DatabaseMaintenancePanel />}
@@ -6592,7 +6585,7 @@ function SettingsPage() {
           <section className="panel">
             <div className="panel-head">
               <div>
-                <h3>Processing modules</h3>
+                <h3>قابلیت‌ها</h3>
               </div>
             </div>
             <div className="capability-list">
@@ -6607,9 +6600,6 @@ function SettingsPage() {
                   </div>
                   <div>
                     <b>{cap.displayName}</b>
-                    <span>
-                      {cap.type} · {cap.optionsType?.split(".").pop()}
-                    </span>
                     {cap.availabilityMessage && (
                       <small className="block-muted">
                         {cap.availabilityMessage}
@@ -6622,20 +6612,6 @@ function SettingsPage() {
                 </div>
               ))}
             </div>
-          </section>
-          <section className="panel">
-            <div className="panel-head">
-              <div>
-                <h3>Model inventory</h3>
-              </div>
-              <Download size={18} />
-            </div>
-            <DataTable className="app-grid" value={models.data ?? []} dataKey="relativePath" size="small" showGridlines rowHover
-              tableStyle={{ minWidth: '420px' }} aria-label="Model inventory" emptyMessage={translateText("مدلی پیدا نشد", language)}>
-              <Column field="name" header={translateText("مدل", language)} body={(model: ModelInfo) => <bdi>{model.name}</bdi>} />
-              <Column field="module" header={language === "fa" ? "ماژول" : "Module"} />
-              <Column header={language === "fa" ? "قالب" : "Format"} body={(model: ModelInfo) => model.packaged ? "HSH package" : "legacy ONNX"} />
-            </DataTable>
           </section>
         </div>
       )}

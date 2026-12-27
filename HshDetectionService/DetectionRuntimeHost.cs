@@ -1072,4 +1072,7 @@ public sealed record CameraStatusDto(
     int ConfiguredTaskCount,
     int ActivePipelineCount,
     string ProcessingState,
-    bool CanWhep);
+    bool CanLivePreview)
+{
+    public bool CanWhep => CanLivePreview && MediaMtxRuntime.IsPlatformSupported;
+}

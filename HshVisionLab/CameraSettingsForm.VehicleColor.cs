@@ -28,7 +28,7 @@ public sealed partial class CameraSettingsForm
         var draw = new CheckBox { Checked = settings.DrawSampleRegion };
         AddEditorRow(table, "Draw detected vehicle box", draw);
         var median = new CheckBox { Name = "MedianFilterEnabled", Checked = settings.MedianFilterEnabled };
-        AddEditorRow(table, "Reduce color crop noise (Median 3x3)", median);
+        AddEditorRow(table, "Reduce color crop noise", median);
         NumericUpDown Number(string label, decimal value, decimal min, decimal max, int decimals = 0)
         {
             var number = ConfigureNumber(new NumericUpDown(), min, max, decimals == 0 ? 1 : .01m, decimals);
@@ -39,6 +39,7 @@ public sealed partial class CameraSettingsForm
         ComboBox ModelSelector(string label, string capability, string selected)
         {
             var combo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 360 };
+            ModelComboBoxNames.Configure(combo, capability);
             foreach (var model in models.Where(m => m.Capability == capability)) combo.Items.Add(model.Name);
             selected = Path.ChangeExtension(Path.GetFileName(selected), ".onnx");
             if (!combo.Items.Contains(selected)) combo.Items.Add(selected);
@@ -46,23 +47,19 @@ public sealed partial class CameraSettingsForm
             AddEditorRow(table, label, combo); return combo;
         }
         var colorModel = ModelSelector("Color model", "VehicleColor", settings.ModelFile);
-        var contract = new Label { AutoSize = true, MaximumSize = new Size(480, 0) };
-        void ShowContract()
+        var modelStatus = new Label { AutoSize = true, Text = UiLocalization.T("Selected model is unavailable") };
+        var statusLabel = AddEditorRow(table, "", modelStatus);
+        void ShowModelStatus()
         {
-            var model = models.FirstOrDefault(m => m.Capability == "VehicleColor" && m.Name == colorModel.SelectedItem?.ToString());
-            contract.Text = model?.ColorContract is { } c
-                ? $"{c.InputWidth} x {c.InputHeight}, {c.ColorOrder}, scale {c.Scale}; {string.Join(", ", c.Labels)}"
-                : "Selected model is unavailable";
+            bool missing = !models.Any(m => m.Capability == "VehicleColor" && m.Name == colorModel.SelectedItem?.ToString());
+            modelStatus.Visible = statusLabel.Visible = missing;
         }
-        colorModel.SelectedIndexChanged += (_, _) => ShowContract(); ShowContract();
-        AddEditorRow(table, "Model input (automatic)", contract);
+        colorModel.SelectedIndexChanged += (_, _) => ShowModelStatus(); ShowModelStatus();
         var vehicleModel = ModelSelector("Vehicle detection model", "VehicleDetection", settings.VehicleDetectorModelFile);
         var vehicleConfidence = Number("Vehicle box confidence", (decimal)settings.VehicleDetectionConfidence, .01m, 1, 2);
-        var vehicleNms = Number("Vehicle NMS IoU", (decimal)settings.VehicleNmsIoU, .01m, 1, 2);
+        var vehicleNms = Number("Vehicle box overlap", (decimal)settings.VehicleNmsIoU, .01m, 1, 2);
         var fps = Number("Maximum color processing FPS", settings.MaxFps, 1, 10);
         var timeout = Number("Color track timeout (ms)", settings.TrackTimeoutMs, 1, 60000);
-        AddEditorRow(table, "Color has no minimum score and does not affect plate acceptance.", new Label { AutoSize = true, Text = "" });
-        AddEditorRow(table, "Body color is an estimate. Disable for infrared images.", new Label { AutoSize = true, Text = "" });
         save.Click += (_, _) =>
         {
             settings.Enabled = enabled.Checked; settings.DrawSampleRegion = draw.Checked;

@@ -8,6 +8,9 @@
     <RootNamespace>HshDetectionEngin</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Models\plate-model-names.json" LogicalName="HshDetectionEngin.PlateModelNames.json" />
+    <EmbeddedResource Include="Models\face-model-names.json" LogicalName="HshDetectionEngin.FaceModelNames.json" />
+    <EmbeddedResource Include="Models\palm-vehicle-model-names.json" LogicalName="HshDetectionEngin.PalmVehicleModelNames.json" />
     <PackageReference Include="Emgu.CV" Version="4.13.0.5924" />
     <PackageReference Include="System.Drawing.Common" Version="8.0.0" />
   </ItemGroup>

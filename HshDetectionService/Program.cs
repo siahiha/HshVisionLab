@@ -45,6 +45,7 @@ builder.Services.AddSingleton(_ => new ParkingStore(paths.ParkingSettingsPath,
     (model, size) => VehicleModelCatalog.InputSizes(model).Contains(size)));
 builder.Services.AddSingleton(_ => new ParkingHistoryStore(paths.EventDatabasePath, Path.Combine(paths.MediaDirectory, "parking")));
 builder.Services.AddSingleton<ParkingMonitor>();
+builder.Services.AddSingleton<IParkingSampleReader>(services => services.GetRequiredService<ParkingMonitor>());
 builder.Services.AddHostedService(services => services.GetRequiredService<ParkingMonitor>());
 builder.Services.AddSingleton<DatabaseMaintenanceService>();
 builder.Services.AddHostedService(services => services.GetRequiredService<DatabaseMaintenanceService>());
@@ -71,5 +72,29 @@ app.Use(async (context, next) =>
     }
     await next();
 });
+// The installer opts in explicitly. A standalone service keeps its status page.
+bool installedWeb = args.Contains("--installed-web=true", StringComparer.OrdinalIgnoreCase);
+if (installedWeb)
+{
+    string web = Path.GetFullPath(Path.Combine(paths.Root, "..", "Web"));
+    string index = Path.Combine(web, "index.html");
+    if (!File.Exists(index)) throw new FileNotFoundException("Missing web application.", index);
+    var assets = new Microsoft.Extensions.FileProviders.PhysicalFileProvider(Path.Combine(web, "assets"));
+    app.Lifetime.ApplicationStopped.Register(assets.Dispose);
+    app.UseStaticFiles(new StaticFileOptions { FileProvider = assets, RequestPath = "/assets" });
+    app.MapFallback((HttpContext context) =>
+    {
+        PathString path = context.Request.Path;
+        if (path.StartsWithSegments("/api") || path.StartsWithSegments("/hubs") ||
+            path.StartsWithSegments("/health") || path.StartsWithSegments("/assets"))
+            return Results.NotFound();
+        context.Response.Headers.CacheControl = "no-store";
+        return Results.File(index, "text/html; charset=utf-8");
+    });
+}
+else
+{
+    app.MapGet("/", () => Results.Content(ServiceHealthPage.Render(), "text/html; charset=utf-8"));
+}
 ServiceApi.Map(app);
 await app.RunAsync();

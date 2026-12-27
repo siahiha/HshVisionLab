@@ -127,7 +127,20 @@ public sealed class ParkingStore
                 throw new ParkingSettingsException("invalid_spot");
             string spotName = spot.Name.Trim();
             if (!ids.Add(spot.Id) || !names.Add(spotName)) throw new ParkingSettingsException("duplicate_spot");
-            normalizedSpots.Add(spot with { Name = spotName });
+            var support = spot.SupportPoints ?? current?.Spots.FirstOrDefault(s => s.Id == spot.Id)?.SupportPoints;
+            if (support is not null)
+            {
+                if (support.Length > ParkingSpot.MaximumSupportPoints)
+                    throw new ParkingSettingsException("invalid_support_points");
+                var pointIds = new HashSet<string>(StringComparer.Ordinal);
+                var positions = new HashSet<(double, double)> { (spot.X, spot.Y) };
+                foreach (var point in support)
+                    if (point is null || !ValidId(point.Id) || !pointIds.Add(point.Id) ||
+                        !double.IsFinite(point.X) || point.X is < 0 or > 1 ||
+                        !double.IsFinite(point.Y) || point.Y is < 0 or > 1 || !positions.Add((point.X, point.Y)))
+                        throw new ParkingSettingsException("invalid_support_points");
+            }
+            normalizedSpots.Add(spot with { Name = spotName, SupportPoints = support?.ToArray() });
         }
         return normalizedSource with
         {

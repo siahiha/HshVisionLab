@@ -1,0 +1,5 @@
+{
+  "face_yunet_2023mar": { "fa": "چهره‌یاب", "en": "Face finder" },
+  "face_yunet_2023mar_int8": { "fa": "چهره‌یاب کم‌حجم", "en": "Face finder Compact" },
+  "face_recognition_sface_2021dec": { "fa": "شناسایی چهره", "en": "Face identification" }
+}

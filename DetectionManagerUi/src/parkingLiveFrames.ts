@@ -1,7 +1,8 @@
 export type ParkingFrame = { jpeg: Uint8Array<ArrayBuffer>; capturedAtUtc: string }
 
 // Each part carries a length. Allocate once per frame, even when the network splits it into small chunks.
-export async function readParkingFrames(response: Response, publish: (frame: ParkingFrame) => void) {
+export async function readParkingFrames(response: Response, publish: (frame: ParkingFrame) => void,
+  publishJson?: (message: unknown) => void) {
   const type = response.headers.get('Content-Type') ?? ''
   if (!response.ok || !response.body || !/^multipart\/x-mixed-replace\b/i.test(type))
     throw new Error('Parking stream unavailable')
@@ -13,6 +14,7 @@ export async function readParkingFrames(response: Response, publish: (frame: Par
   let headerSize = 0, written = 0
   let jpeg: Uint8Array<ArrayBuffer> | undefined
   let capturedAtUtc = ''
+  let contentType = 'image/jpeg'
   const reader = response.body.getReader()
   try {
     while (true) {
@@ -26,7 +28,9 @@ export async function readParkingFrames(response: Response, publish: (frame: Par
           written += count
           offset += count
           if (written === jpeg.length) {
-            publish({ jpeg, capturedAtUtc })
+            if (contentType === 'application/json' && publishJson) publishJson(JSON.parse(decoder.decode(jpeg)))
+            else if (contentType === 'image/jpeg') publish({ jpeg, capturedAtUtc })
+            else throw new Error('Unsupported parking stream part')
             jpeg = undefined
           }
           continue
@@ -40,6 +44,7 @@ export async function readParkingFrames(response: Response, publish: (frame: Par
         if (fields.split('\r\n', 1)[0] !== marker || !Number.isInteger(length) || length < 1 || length > 4 * 1024 * 1024)
           throw new Error('Invalid parking frame')
         capturedAtUtc = /^X-Capture-Time:[ \t]*([^\r\n]+)/im.exec(fields)?.[1]?.trim() || new Date().toISOString()
+        contentType = /^Content-Type:[ \t]*([^;\r\n]+)/im.exec(fields)?.[1]?.trim().toLowerCase() || 'image/jpeg'
         jpeg = new Uint8Array(length)
         written = 0
         headerSize = 0

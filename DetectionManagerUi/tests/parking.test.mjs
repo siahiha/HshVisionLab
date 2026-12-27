@@ -4,13 +4,142 @@ import test from 'node:test'
 import ts from 'typescript'
 
 async function asModule(name, replace) {
-  const source = replace(await readFile(new URL('../src/' + name, import.meta.url), 'utf8'))
+  let source = replace(await readFile(new URL('../src/' + name, import.meta.url), 'utf8'))
+  if (name === 'parking.ts') source = source.replace("'./parkingLiveFrames'", JSON.stringify(await asModule('parkingLiveFrames.ts', source => source)))
   const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } })
   return 'data:text/javascript;base64,' + Buffer.from(outputText).toString('base64')
 }
 const api = await asModule('api.ts', source => source.replaceAll('import.meta.env', '({})'))
 const module = await asModule('parking.ts', source => source.replace("'./api'", JSON.stringify(api)))
-const { parkingApi, newParkingCamera, parkingBoxesCoveringSpots, parkingDisplayStates, parkingDateRange } = await import(module)
+const { parkingApi, newParkingCamera, parkingBoxesCoveringSpots, parkingDisplayStates, parkingDateRange, validParkingSupportPoints } = await import(module)
+const { validParkingDiscoveryOptions, parkingVisibleBoxes } = await import(module)
+
+test('new and recreated cameras show detected targets before any parking spots exist', () => {
+  const boxes = [{ x: .1, y: .2, width: .3, height: .5 }, { x: .6, y: .2, width: .3, height: .5 }]
+  const original = structuredClone(boxes)
+  assert.deepEqual(parkingVisibleBoxes(boxes, []), boxes)
+  assert.deepEqual(parkingVisibleBoxes([], []), [])
+  assert.deepEqual(boxes, original)
+})
+
+test('editing shows unmatched targets even after the first spot is placed or controls are temporarily locked', () => {
+  const boxes = [{ x: .1, y: .2, width: .3, height: .5 }, { x: .6, y: .2, width: .3, height: .5 }]
+  const spots = [{ id: 'a', name: 'A1', x: .25, y: .45 }]
+  assert.deepEqual(parkingVisibleBoxes(boxes, spots, true), boxes)
+  assert.deepEqual(parkingVisibleBoxes(boxes, spots, false), [boxes[0]])
+  assert.deepEqual(parkingVisibleBoxes([], spots, true), [])
+})
+
+test('automatic discovery sends the complete draft and naming inputs without saving it', async t => {
+  const draft = { ...newParkingCamera(), name: 'Camera', revision: 3, sourceKind: 'shared', sharedCameraId: 'existing',
+    spots: [{ id: 'keep', name: ' Custom ', x: .2, y: .4, supportPoints: [{ id: 'p', x: .21, y: .4 }] }] }
+  const before = structuredClone(draft)
+  const controller = new AbortController()
+  const options = { label: ' A ', startNumber: 5, durationSeconds: 10 }
+  const output = { spots: draft.spots, added: 0, updated: 1, needsReview: 0, samples: 10, sample: null }
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async (path, init) => {
+    calls++
+    assert.equal(path, '/api/v1/parking/discover')
+    assert.equal(init.method, 'POST')
+    assert.equal(init.signal, controller.signal)
+    assert.equal(init.cache, 'no-store')
+    const sent = JSON.parse(init.body)
+    assert.deepEqual(sent.options, { ...options, label: 'A' })
+    assert.equal(sent.camera.revision, 3)
+    assert.deepEqual(sent.camera.spots, [{ ...draft.spots[0], name: 'Custom' }])
+    return Response.json(output)
+  })
+  assert.deepEqual(await parkingApi.discover(draft, options, controller.signal), output)
+  assert.equal(calls, 1)
+  assert.deepEqual(draft, before)
+})
+
+test('discovery inputs enforce whole numbers, bounded duration and concise labels', () => {
+  const valid = { label: 'A', startNumber: 1, durationSeconds: 10 }
+  assert.equal(validParkingDiscoveryOptions(valid), true)
+  assert.equal(validParkingDiscoveryOptions({ ...valid, label: 'ب', startNumber: 1_000_000_000, durationSeconds: 30 }), true)
+  for (const change of [{ label: ' ' }, { label: 'A\n' }, { label: 'A'.repeat(33) }, { startNumber: 0 },
+    { startNumber: 1.5 }, { startNumber: NaN }, { startNumber: 1_000_000_001 }, { durationSeconds: 4 },
+    { durationSeconds: 31 }, { durationSeconds: 5.5 }])
+    assert.equal(validParkingDiscoveryOptions({ ...valid, ...change }), false)
+})
+
+function discoveryStream(parts) {
+  const encoder = new TextEncoder(), chunks = []
+  for (const part of parts) {
+    const data = part instanceof Uint8Array ? part : encoder.encode(JSON.stringify(part))
+    chunks.push(encoder.encode(`--scan\r\nContent-Type: ${part instanceof Uint8Array ? 'image/jpeg' : 'application/json'}\r\nContent-Length: ${data.length}\r\nX-Capture-Time: 2026-12-10T12:00:00Z\r\n\r\n`), data, encoder.encode('\r\n'))
+  }
+  return new Response(new ReadableStream({ start(controller) {
+    for (const chunk of chunks) for (let i = 0; i < chunk.length; i += 7) controller.enqueue(chunk.slice(i, i + 7))
+    controller.close()
+  } }), { headers: { 'Content-Type': 'multipart/x-mixed-replace; boundary=scan' } })
+}
+
+test('live discovery publishes video and real progress before returning its final result', async t => {
+  const result = { spots: [], added: 0, updated: 0, needsReview: 0, samples: 3, sample: null, reviewBoxes: [] }
+  const updates = [], frames = []
+  const update = { elapsedMilliseconds: 3000, durationMilliseconds: 10000, samples: 3, phase: 'checking', preview: result }
+  t.mock.method(globalThis, 'fetch', async (path, init) => {
+    assert.equal(path, '/api/v1/parking/discover/live')
+    assert.equal(init.redirect, 'error')
+    assert.equal(init.headers.Accept, 'multipart/x-mixed-replace')
+    return discoveryStream([{ type: 'progress', update }, new Uint8Array([255, 216, 255, 217]), { type: 'result', result }])
+  })
+  const actual = await parkingApi.discoverLive(newParkingCamera(), { label: 'A', startNumber: 1, durationSeconds: 10 },
+    new AbortController().signal, value => updates.push(value), value => frames.push(value))
+  assert.deepEqual(actual, result)
+  assert.deepEqual(updates, [update])
+  assert.deepEqual([...frames[0].jpeg], [255, 216, 255, 217])
+})
+
+test('interrupted or failed live discovery cannot publish a partial final layout', async t => {
+  const run = () => parkingApi.discoverLive(newParkingCamera(), { label: 'A', startNumber: 1, durationSeconds: 10 },
+    new AbortController().signal, () => {}, () => {})
+  t.mock.method(globalThis, 'fetch', async () => discoveryStream([{ type: 'progress', update: { samples: 1 } }]))
+  await assert.rejects(run, error => error.code === 'parking_discovery_interrupted')
+  t.mock.method(globalThis, 'fetch', async () => discoveryStream([{ type: 'error', code: 'parking_detection_unavailable' }]))
+  await assert.rejects(run, error => error.code === 'parking_detection_unavailable')
+})
+
+test('support points round-trip without changing the primary point or other spots', async t => {
+  const spot = { id: 'a', name: ' A ', x: .1, y: .4, supportPoints: [
+    { id: 'p1', x: .35, y: .35 }, { id: 'p2', x: .45, y: .45 },
+  ] }
+  const other = { id: 'b', name: 'B', x: .9, y: .4 }
+  const draft = { ...newParkingCamera(), name: 'Test', spots: [spot, other] }
+  const before = structuredClone(draft)
+  let sent
+  t.mock.method(globalThis, 'fetch', async (_path, init) => {
+    sent = JSON.parse(init.body)
+    return Response.json(sent)
+  })
+  const saved = await parkingApi.save(draft)
+  assert.deepEqual(saved.spots, [{ ...spot, name: 'A' }, other])
+  assert.deepEqual(sent.spots[0].supportPoints, spot.supportPoints)
+  assert.deepEqual(draft, before)
+})
+
+test('support point validation accepts zero through eight points and rejects duplicate, nonfinite and unbounded points', () => {
+  const spot = { id: 'a', name: 'A', x: .1, y: .4 }
+  const points = [{ id: 'p1', x: .35, y: .35 }, { id: 'p2', x: .45, y: .45 }]
+  for (const supportPoints of [undefined, null, [], [points[0]], points,
+    Array.from({ length: 8 }, (_, i) => ({ id: 'p' + i, x: i / 10, y: .2 }))])
+    assert.equal(validParkingSupportPoints({ ...spot, supportPoints }), true)
+  for (const supportPoints of [[{ ...points[0], x: spot.x, y: spot.y }], [points[0], points[0]],
+    [points[0], { ...points[1], x: NaN }], [points[0], { ...points[1], y: 1.1 }],
+    [points[0], { ...points[1], id: 'bad id' }], [points[0], { id: 'p3', x: spot.x, y: spot.y }],
+    [points[0], { ...points[0], id: 'p3' }], Array.from({ length: 9 }, (_, i) => ({ id: 'p' + i, x: i / 10, y: .2 }))])
+    assert.equal(validParkingSupportPoints({ ...spot, supportPoints }), false)
+})
+
+test('a vehicle covering support points remains visible when it misses the primary', () => {
+  const relevant = { x: .2, y: .2, width: .4, height: .4 }
+  const irrelevant = { x: .7, y: .7, width: .1, height: .1 }
+  const spots = [{ id: 'a', name: 'A', x: .1, y: .4, supportPoints: [{ id: 'p1', x: .35, y: .35 }, { id: 'p2', x: .45, y: .45 }] }]
+  assert.deepEqual(parkingBoxesCoveringSpots([relevant, irrelevant], spots), [relevant])
+})
 test('history bounds are local midnights and include the last selected calendar day', () => {
   assert.deepEqual(parkingDateRange('2026-12-30', '2026-12-31'), {
     fromUtc: new Date(2026, 11, 30).toISOString(), untilUtc: new Date(2027, 0, 1).toISOString(),

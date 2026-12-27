@@ -15,6 +15,12 @@ string root = testData.Root;
 var paths = new ServicePaths(root);
 paths.EnsureDirectories();
 DateTime now = DateTime.UtcNow;
+if (args.FirstOrDefault() == "--parking-timing")
+{
+    try { ParkingTimingChecks.Benchmark(args[1]); }
+    catch (Exception ex) { Console.Error.WriteLine($"Parking timing unavailable ({ex.GetType().Name})."); Environment.ExitCode = 1; }
+    return;
+}
 if (args.Contains("--camera-sources"))
 {
     await CameraSourceSetupChecks.Run(Check);
@@ -30,12 +36,51 @@ if (args.FirstOrDefault() == "--parking-models")
     Console.WriteLine($"PASS: {checks} parking model checks.");
     return;
 }
+if (args.Contains("--parking-status"))
+{
+    await ParkingSpotStatusChecks.Run(Check, Path.Combine(root, "parking-status"));
+    Console.WriteLine($"PASS: {checks} parking status API checks.");
+    return;
+}
 if (args.Contains("--parking"))
 {
+    await ParkingSpotStatusChecks.Run(Check, Path.Combine(root, "parking-status"));
+    await ParkingBackgroundChecks.Run(Check, Path.Combine(root, "parking-background"));
+    await ParkingTimingChecks.Run(Check);
+    ParkingDiscoveryChecks.Run(Check);
+    await ParkingDiscoveryChecks.RunSamplerAsync(Check);
+    await ParkingDiscoveryStreamChecks.Run(Check);
     ParkingOccupancyChecks.Run(Check);
     ParkingHistoryStoreChecks.Run(Check, Path.Combine(root, "parking-history"));
     await ParkingStoreChecks.Run(Check, Path.Combine(root, "parking-store"));
     Console.WriteLine($"PASS: {checks} parking checks.");
+    return;
+}
+if (args.Contains("--parking-background"))
+{
+    await ParkingBackgroundChecks.Run(Check, Path.Combine(root, "parking-background"));
+    Console.WriteLine($"PASS: {checks} background parking checks.");
+    return;
+}
+if (args.Contains("--parking-cadence"))
+{
+    await ParkingTimingChecks.Run(Check);
+    Console.WriteLine($"PASS: {checks} parking cadence checks.");
+    return;
+}
+if (args.Contains("--parking-assignment"))
+{
+    ParkingSupportPointChecks.Run(Check);
+    ParkingAssignmentChecks.Run(Check);
+    Console.WriteLine($"PASS: {checks} parking assignment checks.");
+    return;
+}
+if (args.Contains("--parking-discovery"))
+{
+    ParkingDiscoveryChecks.Run(Check);
+    await ParkingDiscoveryChecks.RunSamplerAsync(Check);
+    await ParkingDiscoveryStreamChecks.Run(Check);
+    Console.WriteLine($"PASS: {checks} parking discovery checks.");
     return;
 }
 if (args.Contains("--supplementary-ocr"))

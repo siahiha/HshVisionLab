@@ -94,6 +94,8 @@ internal static class ParkingOccupancyChecks
             "The recovered empty streak starts after the outage and supplies no exit-frame vehicle.");
 
         CheckAmbiguity(check);
+        ParkingSupportPointChecks.Run(check);
+        ParkingAssignmentChecks.Run(check);
 
         using var native = new Mat(1080, 1920, DepthType.Cv8U, 3);
         native.SetTo(new MCvScalar(0, 0, 0));
@@ -126,8 +128,16 @@ internal static class ParkingOccupancyChecks
             var byId = states.ToDictionary(s => s.Id);
             check(byId["spot-6"] is { State: "empty", AmbiguityExpired: false } && byId["spot-4"].State == "occupied",
                 "Full screenshot: the border point confirms absent while the central person confirms present, in either ordering.");
-            check(new[] { 0, 1, 2, 5, 7 }.All(i => byId["spot-" + i].State == "occupied"),
-                "Full screenshot: overlapping and single-point detections still confirm the other supported spots.");
+            check(new[] { 1, 2, 5, 7 }.All(i => byId["spot-" + i].State == "occupied") && byId["spot-0"].State == "unknown",
+                "Full screenshot: reliable primaries confirm presence; the corner-only primary needs auxiliary evidence.");
+
+            var corner = fixture.Spots[0];
+            var own = screenshot.Single(box => box.Contains(corner) && fixture.Spots.Count(box.Contains) == 1);
+            var supplemented = points.Select(point => point.Id == corner.Id ? point with { SupportPoints = [
+                new("aux-left", own.X + own.Width * .4, own.Y + own.Height * .5),
+                new("aux-right", own.X + own.Width * .6, own.Y + own.Height * .5)] } : point).ToArray();
+            check(new ParkingOccupancy(1, 1).Observe(supplemented, screenshot).Single(s => s.Id == corner.Id).State == "occupied",
+                "Full screenshot: auxiliary evidence completes the questionable corner primary without moving it or changing its neighbour.");
 
             tracker.Reset();
             for (int i = 0; i < fixture.Samples.Length; i++)
@@ -210,8 +220,8 @@ internal static class ParkingOccupancyChecks
         ParkingBox left = new(.35, .4, .1, .2, 2, .7f), right = left with { X = .55 };
         ParkingBox shared = new(.3, .4, .4, .2, 2, .99f);
         var singleEdge = new ParkingOccupancy(1, 1);
-        check(singleEdge.Observe([new("edge", "Edge", .3, .4)], [shared]).Single().State == "occupied",
-            "A box covering one point is accepted even on its corner, without scoring.");
+        check(singleEdge.Observe([new("edge", "Edge", .3, .4)], [shared]).Single().State == "unknown",
+            "A lone primary on the corner needs auxiliary evidence instead of automatically claiming the box.");
 
         foreach (bool reverse in new[] { false, true })
         {
@@ -225,8 +235,8 @@ internal static class ParkingOccupancyChecks
             var duplicate = new ParkingOccupancy(1, 1);
             ParkingBox winner = new(.3, .4, .6, .2, 2, .9f);
             var scored = duplicate.Observe(points, [right, winner, winner], start, null).ToDictionary(s => s.Id);
-            check(scored["b"].State == "occupied" && scored["a"].State == "unknown",
-                "A duplicate shared box cannot be forced onto its runner-up after the best point is assigned.");
+            check(scored["b"].State == "occupied" && scored["a"].State == "empty",
+                "A duplicate shared box cannot fill or create ambiguity for its clearly rejected runner-up.");
         }
 
         var samePoints = pair.Select(s => s with { X = .5 }).ToArray();

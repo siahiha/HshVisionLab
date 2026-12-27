@@ -1,8 +1,36 @@
-import { request, serviceApiKeyHeaders, serviceUrl } from './api'
+import { ApiError, request, serviceApiKeyHeaders, serviceUrl } from './api'
+import { readParkingFrames, type ParkingFrame } from './parkingLiveFrames'
 
 export type SourceKind = 'shared' | 'snapshot' | 'rtsp' | 'usb'
 export type ParkingTarget = 'vehicle' | 'person'
-export type ParkingSpot = { id: string; name: string; x: number; y: number }
+export type ParkingSupportPoint = { id: string; x: number; y: number }
+export type ParkingSpot = { id: string; name: string; x: number; y: number; supportPoints?: ParkingSupportPoint[] | null }
+export const maximumSupportPoints = 8
+export type ParkingDiscoveryOptions = { label: string; startNumber: number; durationSeconds: number }
+export type ParkingDiscoveryResult = { spots: ParkingSpot[]; added: number; updated: number; needsReview: number; samples: number; sample: ParkingSample | null; reviewBoxes: ParkingSample['boxes'] }
+export type ParkingDiscoveryUpdate = { elapsedMilliseconds: number; durationMilliseconds: number; samples: number;
+  phase: 'connecting' | 'checking' | 'finishing'; preview: ParkingDiscoveryResult | null }
+export function validParkingDiscoveryOptions(options: ParkingDiscoveryOptions) {
+  return !!options.label.trim() && options.label.trim().length <= 32 && !/[\u0000-\u001f\u007f-\u009f]/.test(options.label) &&
+    Number.isInteger(options.startNumber) && options.startNumber >= 1 && options.startNumber <= 1_000_000_000 &&
+    Number.isInteger(options.durationSeconds) && options.durationSeconds >= 5 && options.durationSeconds <= 30
+}
+
+export function validParkingSupportPoints(spot: ParkingSpot) {
+  const points = spot.supportPoints ?? []
+  if (points.length > maximumSupportPoints) return false
+  const ids = new Set<string>()
+  const positions = new Set([`${spot.x},${spot.y}`])
+  return points.every(point => {
+    if (!point || !/^[a-z\d_-]+$/i.test(point.id) || ids.has(point.id) ||
+      !Number.isFinite(point.x) || point.x < 0 || point.x > 1 ||
+      !Number.isFinite(point.y) || point.y < 0 || point.y > 1) return false
+    const position = `${point.x},${point.y}`
+    if (positions.has(position)) return false
+    ids.add(point.id); positions.add(position)
+    return true
+  })
+}
 export type ParkingCamera = {
   id: string; name: string; cameraCode: string; enabled: boolean; reconnectDelaySec: number;
   sourceKind: SourceKind; sharedCameraId: string | null;
@@ -48,9 +76,15 @@ export function parkingDisplayStates(sample?: ParkingSample | null, sampleFailed
 }
 
 export function parkingBoxesCoveringSpots(boxes: ParkingSample['boxes'], spots: ParkingSpot[]) {
-  return boxes.filter(box => spots.some(spot =>
-    spot.x >= box.x && spot.x <= box.x + box.width &&
-    spot.y >= box.y && spot.y <= box.y + box.height))
+  const contains = (box: ParkingSample['boxes'][number], point: { x: number; y: number }) =>
+    point.x >= box.x && point.x <= box.x + box.width && point.y >= box.y && point.y <= box.y + box.height
+  return boxes.filter(box => spots.some(spot => contains(box, spot) || spot.supportPoints?.some(point => contains(box, point))))
+}
+
+export function parkingVisibleBoxes(boxes: ParkingSample['boxes'], spots: ParkingSpot[], defining = false) {
+  // A new/recreated camera has no places yet. Keep detections visible so places can
+  // be defined, and show unmatched targets throughout editing as well.
+  return defining || spots.length === 0 ? boxes : parkingBoxesCoveringSpots(boxes, spots)
 }
 
 const path = '/api/v1/parking'
@@ -132,6 +166,29 @@ export const parkingApi = {
   },
   preview: (camera: ParkingCamera, signal: AbortSignal) =>
     request<ParkingSample>(path + '/preview', { method: 'POST', body: cameraBody({ ...camera, spots: [] }), signal, cache: 'no-store' }),
+  discover: (camera: ParkingCamera, options: ParkingDiscoveryOptions, signal: AbortSignal) =>
+    request<ParkingDiscoveryResult>(path + '/discover', { method: 'POST',
+      body: JSON.stringify({ camera: JSON.parse(cameraBody(camera)), options: { ...options, label: options.label.trim() } }), signal, cache: 'no-store' }),
+  discoverLive: async (camera: ParkingCamera, options: ParkingDiscoveryOptions, signal: AbortSignal,
+    update: (value: ParkingDiscoveryUpdate) => void, frame: (value: ParkingFrame) => void) => {
+    const response = await fetch(serviceUrl(path + '/discover/live'), { method: 'POST', signal, cache: 'no-store', redirect: 'error',
+      headers: { ...serviceApiKeyHeaders(), 'Content-Type': 'application/json', Accept: 'multipart/x-mixed-replace' },
+      body: JSON.stringify({ camera: JSON.parse(cameraBody(camera)), options: { ...options, label: options.label.trim() } }) })
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({})) as { code?: string }
+      throw new ApiError(response.status, 'Discovery unavailable', body.code)
+    }
+    let result: ParkingDiscoveryResult | undefined
+    await readParkingFrames(response, value => { if (!signal.aborted) frame(value) }, value => {
+      if (signal.aborted) return
+      const message = value as { type: string; update?: ParkingDiscoveryUpdate; result?: ParkingDiscoveryResult; code?: string }
+      if (message.type === 'error') throw new ApiError(503, 'Discovery unavailable', message.code)
+      if (message.type === 'progress' && message.update) update(message.update)
+      else if (message.type === 'result' && message.result) result = message.result
+    })
+    if (!result || signal.aborted) throw new ApiError(503, 'Discovery incomplete', 'parking_discovery_interrupted')
+    return result
+  },
   save: async (camera: ParkingCamera) => withCameraDefaults(await request<CameraResponse>(
     path + '/cameras' + (camera.revision ? '/' + encodeURIComponent(camera.id) : ''),
     { method: camera.revision ? 'PUT' : 'POST', body: cameraBody(camera) })),

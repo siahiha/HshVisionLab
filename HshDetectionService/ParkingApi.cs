@@ -41,6 +41,7 @@ public static class ParkingApi
             modelInputSizes = InstalledModelNames().ToDictionary(model => model, VehicleModelCatalog.InputSizes)
         }));
         group.MapGet("/cameras", (ParkingStore store) => Results.Ok(store.Cameras.Select(CameraResponse)));
+        group.MapPost("/spots/status", ParkingSpotStatusApi.Read);
         group.MapGet("/cameras/{id}/history", (string id, long? before, int? limit, DateTimeOffset? fromUtc, DateTimeOffset? untilUtc, ParkingHistoryStore history) =>
             fromUtc >= untilUtc ? Results.BadRequest(new { code = "invalid_date_range" }) :
             Results.Ok(history.Read(id, before, limit ?? 50, fromUtc, untilUtc)));
@@ -99,6 +100,28 @@ public static class ParkingApi
             byte[]? jpeg = await monitor.TestSourceAsync(store.PrepareSourceTest(draft), ct);
             return jpeg is { Length: > 0 } ? Results.File(jpeg, "image/jpeg") :
                 Results.Json(new { code = "parking_unavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+        });
+        group.MapPost("/discover", async (ParkingDiscoveryRequest request, ParkingStore store, HttpContext context, CancellationToken ct) =>
+        {
+            if (request.Camera is null || request.Options is null) return Results.BadRequest(new { code = "invalid_discovery_options" });
+            request.Options.Validate();
+            var spots = request.Camera.Spots ?? [];
+            ParkingSpotDiscovery.ValidateSpots(spots);
+            // Validate/recover the source by revision without persisting an editor draft.
+            var camera = store.PreparePreview(request.Camera with { Spots = [] }) with { Spots = spots };
+            var result = await context.RequestServices.GetRequiredService<ParkingMonitor>().DiscoverSpotsAsync(camera, request.Options, ct);
+            // An edit by another client during the scan must never be applied to this draft.
+            if (camera.Revision > 0) store.PrepareSourceTest(camera);
+            return Results.Ok(result);
+        });
+        group.MapPost("/discover/live", (ParkingDiscoveryRequest request, ParkingStore store) =>
+        {
+            if (request.Camera is null || request.Options is null) return (IResult)Results.BadRequest(new { code = "invalid_discovery_options" });
+            request.Options.Validate();
+            var spots = request.Camera.Spots ?? [];
+            ParkingSpotDiscovery.ValidateSpots(spots);
+            var camera = store.PreparePreview(request.Camera with { Spots = [] }) with { Spots = spots };
+            return new ParkingDiscoveryStream(camera, request.Options);
         });
     }
 

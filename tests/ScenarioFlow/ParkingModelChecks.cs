@@ -3,7 +3,6 @@ using Emgu.CV;
 using Emgu.CV.CvEnum;
 using Emgu.CV.Structure;
 using HshDetectionEngin;
-using System.Reflection;
 
 internal static class ParkingModelChecks
 {
@@ -82,9 +81,7 @@ internal static class ParkingModelChecks
             var sample = await pending;
             check(sample is { Status: "ok" } && sample.Boxes.SequenceEqual(expected),
                 $"A {size}-pixel draft preview must match direct inference at that exact size.");
-            var cache = (System.Collections.IDictionary)typeof(ParkingSampler)
-                .GetField("_detectors", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(sampler)!;
-            check(cache.Count <= 2, "Size switching retains the saved session and at most one draft session.");
+            check(sampler.DetectorCount <= 2, "Size switching retains the saved session and at most one draft session.");
         }
     }
 }

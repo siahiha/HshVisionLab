@@ -113,6 +113,23 @@ internal static class ParkingStoreChecks
             string address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
             using var http = new HttpClient { BaseAddress = new Uri(address) };
             const string route = "/api/v1/parking/cameras";
+            using (var invalidDiscovery = await http.PostAsJsonAsync("/api/v1/parking/discover",
+                new ParkingDiscoveryRequest(camera, new("", 1, 10))))
+                check(invalidDiscovery.StatusCode == HttpStatusCode.BadRequest &&
+                    (await invalidDiscovery.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString() == "invalid_discovery_options",
+                    "Invalid discovery inputs are rejected without initializing a camera or persisting a draft.");
+            using (var staleDiscovery = await http.PostAsJsonAsync("/api/v1/parking/discover",
+                new ParkingDiscoveryRequest(camera with { Revision = 9999 }, new())))
+                check(staleDiscovery.StatusCode == HttpStatusCode.Conflict,
+                    "Discovery checks the saved camera revision before touching the sampler.");
+            using (var invalidLiveDiscovery = await http.PostAsJsonAsync("/api/v1/parking/discover/live",
+                new ParkingDiscoveryRequest(camera, new("", 1, 10))))
+                check(invalidLiveDiscovery.StatusCode == HttpStatusCode.BadRequest,
+                    "Invalid live discovery requests are rejected before camera or stream initialization.");
+            using (var staleLiveDiscovery = await http.PostAsJsonAsync("/api/v1/parking/discover/live",
+                new ParkingDiscoveryRequest(camera with { Revision = 9999 }, new())))
+                check(staleLiveDiscovery.StatusCode == HttpStatusCode.Conflict,
+                    "Live discovery validates the saved revision before opening its source lease.");
             using (var created = await http.PostAsJsonAsync(route, usbDraft))
             {
                 var usb = await created.Content.ReadFromJsonAsync<ParkingCamera>();
@@ -193,6 +210,7 @@ internal static class ParkingStoreChecks
             using var deleted = await http.DeleteAsync($"{route}/{camera.Id}?revision=3");
             check(deleted.StatusCode == HttpStatusCode.NoContent && new ParkingStore(paths.ParkingSettingsPath).Cameras.Count == 0,
                 "Confirmed deletion must remove the parking configuration from storage.");
+            await CheckSupportPoints(check, http, store, paths.ParkingSettingsPath);
             var now = DateTime.UtcNow;
             var baseline = new ParkingHistoryObservation(camera.Id, camera.Name, "near", "A1", "empty", now, now, null);
             byte[] crop = [0xff, 0xd8, 0xff, 0xd9];
@@ -234,5 +252,60 @@ internal static class ParkingStoreChecks
             }
             check(false, $"Invalid parking operation was accepted: {expected}.");
         }
+    }
+
+    private static async Task CheckSupportPoints(Action<bool, string> check, HttpClient http, ParkingStore store, string path)
+    {
+        const string route = "/api/v1/parking/cameras";
+        ParkingSupportPoint[] points = [new("p1", .35, .35), new("p2", .45, .45)];
+        ParkingSpot spot = new("a", "A", .1, .4) { SupportPoints = points };
+        var draft = new ParkingCamera { Id = "support-test", Name = "Support test", SharedCameraId = "shared-test", Spots = [spot] };
+        using var created = await http.PostAsJsonAsync(route, draft);
+        var camera = await created.Content.ReadFromJsonAsync<ParkingCamera>();
+        check(created.IsSuccessStatusCode && camera?.Spots.Single().SupportPoints?.SequenceEqual(points) == true &&
+            new ParkingStore(path).Find(draft.Id)?.Spots.Single().SupportPoints?.SequenceEqual(points) == true,
+            "Support points round-trip through the API and survive a storage restart.");
+        using var legacy = await http.PutAsJsonAsync(route + "/" + draft.Id, new
+        {
+            revision = camera!.Revision, name = camera.Name, sharedCameraId = "shared-test",
+            spots = new[] { new { id = "a", name = "A renamed", x = .15, y = .4 } }
+        });
+        var retained = store.Find(draft.Id)!;
+        check(legacy.IsSuccessStatusCode && retained.Spots[0].SupportPoints?.SequenceEqual(points) == true && retained.Spots[0].X == .15,
+            "A legacy client can move or rename the primary without silently deleting its support points.");
+        using var single = await http.PutAsJsonAsync(route + "/" + draft.Id, retained with
+        { Spots = [retained.Spots[0] with { SupportPoints = [points[0]] }] });
+        retained = store.Find(draft.Id)!;
+        check(single.IsSuccessStatusCode && retained.Spots[0].SupportPoints is { Length: 1 } &&
+            new ParkingStore(path).Find(draft.Id)?.Spots[0].SupportPoints?.Single() == points[0],
+            "Editing a camera can leave one support point and preserve it after a storage restart.");
+        foreach (var invalid in new ParkingSupportPoint[][] {
+            [new("p3", .15, .4)], [points[0], points[0]], [points[0], points[1] with { X = -1 }],
+            [points[0], points[1] with { Id = "bad id" }], [points[0], new("p3", .15, .4)],
+            [points[0], points[1] with { X = points[0].X, Y = points[0].Y }], [points[0], null!],
+            Enumerable.Range(0, 9).Select(i => new ParkingSupportPoint("p" + i, i / 10d, .2)).ToArray()
+        })
+        {
+            using var rejected = await http.PutAsJsonAsync(route + "/" + draft.Id, retained with
+            { Spots = [retained.Spots[0] with { SupportPoints = invalid }] });
+            check(rejected.StatusCode == HttpStatusCode.BadRequest && store.Find(draft.Id)?.Revision == retained.Revision,
+                "Invalid support counts, positions and identities are rejected without changing the saved revision.");
+        }
+        try
+        {
+            store.Update(draft.Id, retained with { Spots = [spot with { SupportPoints = [points[0], points[1] with { X = double.NaN }] }] });
+            check(false, "Nonfinite support coordinates must be rejected.");
+        }
+        catch (ParkingSettingsException error) { check(error.Code == "invalid_support_points", "Nonfinite support coordinates receive a validation error."); }
+        using var cleared = await http.PutAsJsonAsync(route + "/" + draft.Id, retained with
+        { Spots = [retained.Spots[0] with { SupportPoints = [] }] });
+        check(cleared.IsSuccessStatusCode && new ParkingStore(path).Find(draft.Id)?.Spots[0].SupportPoints is { Length: 0 },
+            "An explicit empty support list removes the points and survives a restart.");
+        using var createdSingle = await http.PostAsJsonAsync(route, draft with
+        { Id = "single-support-test", Spots = [spot with { SupportPoints = [points[0]] }] });
+        check(createdSingle.IsSuccessStatusCode && new ParkingStore(path).Find("single-support-test")?.Spots[0].SupportPoints?.Single() == points[0],
+            "A new camera can also save a single support point through the API.");
+        store.Delete("single-support-test", store.Find("single-support-test")!.Revision);
+        store.Delete(draft.Id, store.Find(draft.Id)!.Revision);
     }
 }

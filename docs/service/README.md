@@ -17,6 +17,8 @@
 6. رخداد قبل از broadcast در Event Store ثبت می‌شود و کلاینت با cursor ترتیبی replay می‌کند.
 7. SignalR/WebSocket برای کنترل، رخداد و signaling و WebRTC برای ویدئوی زنده استفاده می‌شود.
 8. رخدادهای عملیاتی در `events.db` جدا از `identity-database.db` ذخیره می‌شوند؛ Identity Database شامل People، Plate، Face و Palm است.
+9. پایش جایگاه از شروع میزبان و مستقل از حضور UI اجرا می‌شود. اتصال RTSP/USB دوربین فعال دارای مدل با بسته شدن آخرین بیننده حفظ می‌شود؛ تاریخچه فقط تغییرهای تأییدشده را ثبت می‌کند. [شرایط پایش بدون مرورگر و آزمون‌ها](../PARKING.fa.md)
+10. تعریف خودکار جایگاه‌ها نتیجهٔ پیش‌نویس دارد؛ وب از `discover/live` برای تصویر و پیشرفت و از ذخیرهٔ دوربین برای ماندگاری استفاده می‌کند. پرس‌وجوی `spots/status` آخرین وضعیت را بدون اجرای تشخیص برمی‌گرداند. [قرارداد مسیرها](04-API.md).
 
 `HshVisionLab` و `DetectionManagerUi` دو برنامهٔ مستقل هستند. آن‌ها باید امکانات مشابه داشته باشند، اما هیچ ارتباط runtime، API، SignalR، WHEP، دیتابیس مشترک یا اشتراک process با یکدیگر ندارند. این سند فقط معماری `HshDetectionService` و کلاینت وب آن را تعریف می‌کند.
 
@@ -25,9 +27,11 @@
 | سند | موضوع |
 | --- | --- |
 | [01-ARCHITECTURE.md](01-ARCHITECTURE.md) | مرز پروژه، اجزا و جریان کلی داده |
+| [../PARKING.fa.md](../PARKING.fa.md) | پایش جایگاه، اجرای مستقل از مرورگر، تاریخچه و اعتبارسنجی |
 | [02-RENDERING-WEBRTC.md](02-RENDERING-WEBRTC.md) | فریم، overlay، compositing و WebRTC |
 | [../WEB-UI-RECONSTRUCTION-SPEC.md](../WEB-UI-RECONSTRUCTION-SPEC.md) | قرارداد canonical بازسازی UI وب: routeها، componentها، layout و رفتار |
 | [../WEB-UI-AND-STREAMING.md](../WEB-UI-AND-STREAMING.md) | دریافت مستقیم FFmpeg، نمایش کامپوزیت‌شدهٔ وب و درگاه مستقل WHEP |
+| [../MODEL-NAMES.fa.md](../MODEL-NAMES.fa.md) | نام‌های نمایشی مشترک مدل‌ها، مقادیر API و راهنمای ۱۰ ثانیه‌ای |
 | [03-EVENTS-TRIGGERS.md](03-EVENTS-TRIGGERS.md) | رخداد پایدار، replay، trigger و webhook |
 | [04-API.md](04-API.md) | قرارداد کامل API برای تنظیمات، دیتابیس و کلاینت‌ها |
 | [05-CONFIGURATION-DATA.md](05-CONFIGURATION-DATA.md) | محل فایل‌ها، مالکیت داده، migration و concurrency |
@@ -42,6 +46,7 @@
 - پروژهٔ مستقل `HshDetectionService` با `net8.0-windows` به Solution اضافه شده است.
 - فایل‌های `settings.json`، `service-settings.json`، `identity-database.db`، `events.db` و artifactها در data root سرویس نگهداری می‌شوند.
 - endpointهای مدیریت تنظیمات، دوربین، ROI، task، Identity Database (Face/Palm/Plate)، trigger، event، snapshot و Overlay زنده فعال هستند.
+- پایش خودرو/انسان، نقاط فرعی، مهلت ابهام، تعریف خودکار با پاسخ JSON یا جریان JPEG/JSON و API عددی وضعیت تجمیعی جایگاه‌ها فعال‌اند. کد اجرا در `ParkingSampler` و قرارداد HTTP در `ParkingApi`، `ParkingDiscoveryStream` و `ParkingSpotStatusApi` است.
 - Windows و سرویس RTSP را مستقیماً با FFmpeg، یک thread decoder و فقط جدیدترین فریم دریافت می‌کنند.
 - endpoint offer و فریم composited مسیر فعال tile، focus و ROI زندهٔ UI وب هستند.
 - WHEP proxy برای source معتبر RTSP و فعال، مستقل از دریافت موتور تشخیص در دسترس است؛ مصرف‌کنندهٔ خام می‌تواند `/api/v1/streams/{cameraId}/overlay` را جداگانه مصرف کند. `MediaMtxRuntime` فقط متعلق به پروژهٔ سرویس است.

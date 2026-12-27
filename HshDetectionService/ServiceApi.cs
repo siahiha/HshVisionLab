@@ -20,22 +20,24 @@ public static class ServiceApi
         app.MapCameraSourceSetup();
         ParkingApi.Map(app);
         DatabaseMaintenanceApi.Map(app);
-        app.MapGet("/", () => Results.Content(ServiceHealthPage.Render(), "text/html; charset=utf-8"));
         app.MapGet("/health/live", () => Results.Ok(new { status = "live", utc = DateTime.UtcNow }));
         app.MapGet("/health/ready", (DetectionRuntimeHost host) => host.IsReady && host.License.IsValid
             ? Results.Ok(new { status = "ready", license = host.License.Message })
             : Results.Json(new { status = "not_ready", error = host.ReadinessError ?? host.License.Message }, statusCode: StatusCodes.Status503ServiceUnavailable));
 
-        app.MapGet("/api/v1/service/status", (DetectionRuntimeHost host, ServiceSettingsStore store) => Results.Ok(new
-        {
-            ready = host.IsReady && host.License.IsValid,
-            revision = store.Service.Revision,
-            serviceNodeId = store.Service.ServiceNodeId,
-            license = new { host.License.IsValid, host.License.Message, features = host.License.Claims?.Features.ToString() },
-            cameras = host.GetCameraStatuses(),
-            eventSequence = host.Events.CurrentSequence(),
-            droppedEventCount = host.DroppedEventCount
-        }));
+        app.MapGet("/api/v1/service/status", (DetectionRuntimeHost host, ServiceSettingsStore store) => {
+            var r = Results.Ok(new
+            {
+                ready = host.IsReady && host.License.IsValid,
+                revision = store.Service.Revision,
+                serviceNodeId = store.Service.ServiceNodeId,
+                license = new { host.License.IsValid, host.License.Message, features = host.License.Claims?.Features.ToString() },
+                cameras = host.GetCameraStatuses(),
+                eventSequence = host.Events.CurrentSequence(),
+                droppedEventCount = host.DroppedEventCount
+            });
+            return r;
+        });
 
         app.MapGet("/api/v1/service/capabilities", (DetectionRuntimeHost host) => Results.Ok(host.ProcessingModules.Modules.Select(module => new
         {

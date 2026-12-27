@@ -67,6 +67,10 @@ public sealed class MediaMtxRuntime : IDisposable
     }
 
     public static MediaMtxRuntime Shared => SharedHolder.Value;
+
+    // The bundled gateway requires Windows 10 / Server 2016. Composite previews
+    // are produced by WebRtcGateway independently of this optional process.
+    public static bool IsPlatformSupported => OperatingSystem.IsWindowsVersionAtLeast(10);
     public MediaMtxOptions Options => _options;
     public bool IsRunning => _started && (_process is null || !_process.HasExited);
 
@@ -89,6 +93,7 @@ public sealed class MediaMtxRuntime : IDisposable
 
     public async Task EnsurePathAsync(string cameraId, string sourceUrl, CancellationToken cancellationToken = default)
     {
+        if (!IsPlatformSupported) throw new PlatformNotSupportedException();
         if (string.IsNullOrWhiteSpace(sourceUrl)) throw new ArgumentException("RTSP source URL is required.", nameof(sourceUrl));
         if (!SupportsSource(sourceUrl))
             throw new ArgumentException("MediaMTX requires a valid RTSP source URL.", nameof(sourceUrl));
@@ -131,6 +136,7 @@ public sealed class MediaMtxRuntime : IDisposable
 
     public async Task EnsureStartedAsync(CancellationToken cancellationToken = default)
     {
+        if (!IsPlatformSupported) throw new PlatformNotSupportedException();
         ThrowIfDisposed();
         if (IsRunning) return;
 

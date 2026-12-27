@@ -15,6 +15,7 @@ export interface CameraStatus {
   activePipelineCount: number;
   processingState: string;
   canWhep: boolean;
+  canLivePreview?: boolean;
 }
 export interface RoiPoint {
   x: number;

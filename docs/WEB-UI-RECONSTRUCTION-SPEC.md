@@ -15,9 +15,14 @@
 | `DetectionManagerUi/src/api.ts` | مسیرهای HTTP و شکل درخواست‌های UI |
 | `DetectionManagerUi/src/hooks.ts` | polling، cache، mutation و SignalR |
 | `DetectionManagerUi/src/types.ts` | مدل دادهٔ TypeScript |
+| `DetectionManagerUi/src/modelNames.ts` و فایل‌های `*-model-names.json` در Abstractions | نگاشت نام فنی به عنوان فارسی/انگلیسی مدل |
+| `DetectionManagerUi/src/useDelayedModelTooltip.tsx` و `modelTooltip.css` | زمان انتظار، لغو و نمایش راهنمای نام اصلی مدل |
 | `DetectionManagerUi/src/styles.css` | layout، اندازه‌ها، breakpointها و ظاهر |
 | `DetectionManagerUi/src/theme.ts` و `theme.css` | انتخاب تم و رنگ‌های تم روز |
 | `DetectionManagerUi/src/RejectedPlates.tsx` و `RejectedPlateImage.tsx` | آرشیو پلاک‌های ردشده، حذف و نمایش تصاویر |
+| `DetectionManagerUi/src/ParkingPage.tsx`، `ParkingMap.tsx` و `parking.ts` | پیش‌نویس پایش، نقاط اصلی/فرعی، انتخاب و ویرایش و درخواست‌های پارکینگ |
+| `DetectionManagerUi/src/ParkingDiscoveryDialog.tsx`، `parkingLiveFrames.ts` و `useParkingDiscoveryImage.ts` | ورودی تعریف خودکار، خواندن جریان JPEG/JSON و نمایش تصویر بدون صف |
+| `HshDetectionService/ParkingApi.cs`، `ParkingDiscoveryStream.cs` و `ParkingSpotStatusApi.cs` | قراردادهای واقعی HTTP پایش و تعریف خودکار |
 | `HshDetectionService/ServiceApi.cs` | endpointهای واقعی سرویس و catalog مدل‌ها |
 
 این سند مربوط به وب مستقل است. `DetectionManagerUi` فقط به
@@ -27,11 +32,21 @@
 عبارت‌هایی مثل `CameraManagerForm`، `DockStyle`، دکمهٔ حذف بالای tile و نوار
 زبان، به‌طور خودکار به وب تعمیم داده نمی‌شوند.
 
+### ۱.۱ قانون سراسری متن‌های رابط کاربری
+
+این قانون برای تمام نسخه‌ها، صفحه‌ها و پنجره‌های برنامه، از جمله وب، ویندوز و موبایل، در همهٔ زبان‌های پشتیبانی‌شده از جمله فارسی و انگلیسی الزامی است و بر نمونه‌های قدیمی متن رابط در مستندات مقدم است:
+
+- هیچ متن قابل‌مشاهده‌ای نباید منطق پردازش داخلی، جزئیات کد، شناسه‌های برنامه‌نویسی، معماری سیستم، زبان برنامه‌نویسی، فناوری و نسخهٔ اجرای برنامه یا نام اصلی مدل‌ها و الگوریتم‌ها و نام فایل مدل را نمایش دهد. این محدودیت شامل منوها، عنوان‌ها، پاورقی، راهنماها، وضعیت‌ها، خطاها و فهرست انتخاب مدل نیز هست.
+- نام مدل‌ها در رابط باید نام نمایشی کاربرپسند و ترجمه‌شده باشد. نام اصلی، مسیر فایل و شناسهٔ انتخاب در پیاده‌سازی داخلی حفظ می‌شوند؛ قرارداد API و مقدار ذخیره‌شده برای تغییر متن نمایشی نباید تغییر کند.
+- استثنای صریحِ مورد درخواست کاربر، tooltip کمبوی مدل انتخاب‌شده پس از ۱۰ ثانیه مکث تازهٔ موس است: فقط نام اصلیِ فایل، بدون مسیر و پارامترهای نشانی، نمایش داده می‌شود. هیچ عنوان فوری یا راهنمای نام اصلی روی گزینه‌ها وجود ندارد. خروج موس، کلیک، تغییر مدل یا خروج از صفحه/پنجره، راهنما و انتظار آن را لغو می‌کند. این استثنا نمایش سایر جزئیات فنی را مجاز نمی‌کند. [مرجع کامل نام‌ها و راهنما](MODEL-NAMES.fa.md).
+- متن‌ها فقط اطلاعات موردنیاز کاربر برای انجام کار را بیان کنند. جزئیات فنی در مستندات توسعه و گزارش‌های تشخیصی داخلی نگه‌داری شوند؛ خطاهای رابط به زبان ساده و با راهنمای اقدام مناسب نمایش داده شوند.
+
 ## ۲. قرارداد کلی ظاهر
 
 رابط وب تم روز و شب دارد. در اولین بازدید تم شب فعال است. انتخاب بعدی در `localStorage` با کلید `hsh-vision-theme` ذخیره و پیش از نمایش رابط در `data-theme` اعمال می‌شود.
-جهت پیش‌فرض متن فارسی است و URLها، modelها، confidence و زمان‌ها در جاهایی که
-در کد `dir="ltr"` دارند چپ‌به‌راست نمایش داده می‌شوند.
+جهت نام‌های نمایشی مدل تابع زبان رابط است: فارسی راست‌به‌چپ و انگلیسی
+چپ‌به‌راست. نام اصلی در tooltip تأخیردار چپ‌به‌راست است. نشانی‌ها، confidence
+و زمان‌ها در کنترل‌هایی که `dir="ltr"` دارند چپ‌به‌راست باقی می‌مانند.
 
 ساختار ثابت shell:
 
@@ -77,14 +92,13 @@ sidebar شامل این ترتیب است:
 1. نشان برنامه با آیکون Zap، نام «سرویس تشخیص» و عبارت «شرکت علم و صنعت نوید»؛
 2. برچسب `محیط مدیریت سرویس`؛
 3. navigation با routeها و متن دقیق زیر؛
-4. footer اتصال با نقطهٔ سبز/زرد، متن وضعیت سرویس و
-   `HshDetectionService · .NET 8`.
+4. footer اتصال با نقطهٔ سبز/زرد و متن وضعیت سرویس.
 
 | مسیر | متن ناوبری | active rule |
 | --- | --- | --- |
 | `/` | `نمای کلی` | فقط مسیر دقیق `/` |
 | `/cameras` | `مدیریت دوربین‌ها` | مسیر و زیرمسیرهای آن |
-| `/parking` | `کنترل جای پارک‌ها` | صفحهٔ رصد پارکینگ |
+| `/parking` | `پایش جایگاه` | صفحهٔ رصد پارکینگ |
 | `/faces` | `مدیریت افراد` | مسیر و زیرمسیرهای آن |
 | `/events` | `تاریخچه تشخیص` | `/events` و `/events/:eventId` |
 | `/rejected-plates` | `تشخیص نادرست` | فهرست و `/rejected-plates/:eventId` |
@@ -282,9 +296,13 @@ source معتبر RTSP و فعال اعلام می‌شود؛ در حال اجر
 تصویر در این تب مستقیماً نقطه به ROI draft اضافه می‌کند. کنترل‌های صریح view/edit
 و ذخیره/لغو مربوط به `CameraFocusWorkspace` داشبورد هستند.
 
-### ۵.۲ کنترل جای پارک‌ها `/parking`
+### ۵.۲ پایش جایگاه `/parking`
 
-در نمای رصد، فهرست دوربین‌ها در سمت راست است. روی تصویر دوربین انتخاب‌شده، هر کادر از آخرین بررسی معتبر فقط زمانی رسم می‌شود که دست‌کم یک نقطهٔ جایگاه داخل آن یا روی مرز آن باشد. نقطه‌های پُر و خالی هم‌اندازه‌اند و با رنگ قرمز و سبز مشخص می‌شوند. در حالت «تعریف جای پارک»، فرم نام کنار نقطهٔ انتخابی روی تصویر ثابت باز می‌شود. برای نمایش کادرهای تصویر پردازش‌شده در حالت ویرایش، محل نقطه‌ها از پیش‌نویس جاری خوانده می‌شود. ذخیره در پایان ویرایش، همهٔ تغییرات همان دوربین را ثبت می‌کند. [راهنمای کامل رصد و انتخاب مدل](PARKING.fa.md)
+در نمای رصد فارسی، فهرست دوربین‌ها سمت راست است. دوربین می‌تواند خودرو یا انسان را رصد کند. با تیک نمایش روشن و وجود جایگاه، کادر آخرین بررسی معتبر زمانی رسم می‌شود که حداقل یک نقطهٔ اصلی یا فرعی درون یا روی مرز آن باشد؛ در دوربین بدون جایگاه و حالت تعریف/ویرایش، همهٔ کادرها نمایش داده می‌شوند. فیلتر رسم، قاعدهٔ انتساب وضعیت نیست. نقطه‌های پُر و خالی هم‌اندازه و قرمز/سبزند.
+
+کلیک تکی نقطه یا نام در رصد فقط آن جایگاه و نقاط فرعی‌اش را انتخاب می‌کند؛ دابل‌کلیک وارد ویرایش می‌شود. در ویرایش، تصویر ثابت و فرم نام کنار نقطه باز است؛ جابه‌جایی نقطهٔ اصلی، مختصات مطلق نقاط فرعی را جابه‌جا نمی‌کند. صفر تا هشت نقطهٔ فرعی قابل ذخیره‌اند؛ یک نقطهٔ فرعی به‌تنهایی تصمیم اکثریت را فعال نمی‌کند. نوار پایین ذخیره/انصراف دارد و `ParkingSessionProvider` انتخاب و پیش‌نویس را در جابه‌جایی صفحه‌ها نگه می‌دارد. در چیدمان فعلی، ایجاد/ویرایش/حذف دوربین کنار عنوان فهرست و افزودن/حذف نقطهٔ فرعی کنار فرم نام هستند؛ این وضعیت فعلی با الزام سراسری نوار عملیات پایین یکسان نیست. [محدودیت ثبت‌شده](STATUS.md).
+
+«تعریف خودکار» دیالوگ برچسب، شمارهٔ شروع و مدت ۵ تا ۳۰ ثانیه را باز می‌کند؛ پیش‌فرض‌ها `A`، ۱ و ۱۰ هستند. فقط «تأیید و آغاز» درخواست را می‌فرستد؛ انصراف/Escape هیچ بررسی‌ای آغاز نمی‌کند. وب `POST /api/v1/parking/discover/live` را با `fetch` و احراز هویت می‌خواند: JPEGهای مستقل به تصویر زنده می‌روند و JSON پیشرفت، شمارش نمونه و پیشنهادها را به‌روز می‌کند. `connecting` پیشرفت صفر دارد؛ مدت با اولین تصویر شروع می‌شود. در زمان اجرا همهٔ کادرهای بررسی حتی با تیک نمایش خاموش دیده می‌شوند و نقطه‌های اصلی/فرعی پیشنهادی هم‌زمان نمایش دارند. پایان موفق آخرین تصویر را برای بازبینی ثابت و نتیجه را به پیش‌نویس اعمال می‌کند؛ توقف، خطا یا قطع بدون `result` پیش‌نویس قبلی را حفظ می‌کند. تنها ذخیرهٔ دوربین نتیجه را ماندگار می‌کند. مرورگر یک تصویر در حال بازشدن و یک تصویر جدیدتر نگه می‌دارد و خروج از صفحه درخواست را لغو می‌کند. [راهنمای کامل پایش](PARKING.fa.md) و [قالب جریان](service/04-API.md).
 
 فهرست جایگاه‌ها پیش از رسیدن تصویر هم وضعیت بازیابی‌شده را نشان می‌دهد. سرویس وضعیت هر جایگاه را در `spots` می‌فرستد. وجود `savedAtUtc` برای یک جایگاه، برچسب «آخرین وضعیت ثبت‌شده» را کنار وضعیت آن فعال می‌کند. با اولین تأیید تازهٔ همان جایگاه برچسب برداشته می‌شود. [قرارداد نمونهٔ رصد](service/04-API.md)
 
@@ -292,7 +310,7 @@ source معتبر RTSP و فعال اعلام می‌شود؛ در حال اجر
 
 ## ۶. مشخصات دوربین و تنظیمات پردازش
 
-در مدیریت دوربین و کنترل جای پارک‌ها، تب «مشخصات دوربین» شامل هویت، وضعیت و اتصال دوربین است. تنظیمات تشخیص و نمایش نتایج در تب «پردازش‌ها» قرار دارند. در مدیریت دوربین، تنظیمات Motion، پروفایل‌های کارایی و مقصدهای OCR تکمیلی نیز در همین تب‌اند.
+در مدیریت دوربین و پایش جایگاه، تب «مشخصات دوربین» شامل هویت، وضعیت و اتصال دوربین است. تنظیمات تشخیص و نمایش نتایج در تب «پردازش‌ها» قرار دارند. در مدیریت دوربین، تنظیمات Motion، پروفایل‌های کارایی و مقصدهای OCR تکمیلی نیز در همین تب‌اند.
 
 ### مشخصات دوربین
 
@@ -360,7 +378,7 @@ checkbox `ROI فعال` و task editor را نشان می‌دهد. در حال�
 بخش Face detection شامل ComboBox `Detection model`، `Input size`,
 `Preprocessing`، `Detection confidence`، `NMS IoU` و `Max candidate faces` است.
 
-بخش Face identification شامل ComboBox `Recognition model (SFace)`،
+بخش Face identification شامل ComboBox `Recognition model`،
 `Known-person threshold` و `Unknown-person match threshold` است و Toggle آن
 `recognitionEnabled` را کنترل می‌کند.
 
@@ -378,12 +396,24 @@ tracker را دارد. `DetectorKind` در UI فیلد جداگانه ندارد
 ### ۷.۲ مدل‌ها
 
 هیچ‌یک از modelها input متنی اصلی نیستند. `ModelSelect` یک HTML `select` است.
-داده از `GET /api/v1/service/models` می‌آید و برای قابلیت‌های `plate`،
-`plateRecognition`، `faceDetection`، `faceRecognition`، `palmDetection` و
-`palmRecognition` فیلتر می‌شود. متن option از `model.name` است. `ModelSelect`
-هیچ‌وقت به catalog کامل fallback نمی‌کند؛ اگر مدل فعلی در فهرست همان قابلیت
-نباشد فقط همان مقدار فعلی را به‌صورت موقت نشان می‌دهد تا انتخاب اشتباه بین
-Plate، Face و Palm ایجاد نشود.
+داده از `GET /api/v1/service/models` می‌آید و برای هشت قابلیت `plate`،
+`plateRecognition`، `faceDetection`، `faceRecognition`، `palmDetection`،
+`palmRecognition`، `vehicleDetection` و `vehicleColor` فیلتر می‌شود. متن option
+از `modelDisplayName` و نگاشت فارسی/انگلیسی مشترک با ویندوز می‌آید؛ مقدار option
+همان `model.name` یا `model.relativePath` است. نام مستعار وارد تنظیمات نمی‌شود.
+`ModelSelect` هیچ‌وقت به catalog کامل fallback نمی‌کند؛ اگر مدل فعلی در فهرست
+همان قابلیت نباشد مقدار آن به‌عنوان گزینهٔ موقت حفظ می‌شود، اما عنوان نمایشی
+آن همچنان نام مستعار شناخته‌شده یا عنوان عمومی همان قابلیت است.
+
+نام‌ها و نمونه‌های دقیق در [MODEL-NAMES.fa.md](MODEL-NAMES.fa.md) هستند.
+`translate="no"` روی کمبو مانع تغییر دوبارهٔ عنوان توسط ترجمهٔ عمومی صفحه
+می‌شود. `useDelayedModelTooltip` فقط پس از ۱۰ ثانیه ماندن موس، نام فایل گزینهٔ
+انتخاب‌شده را نشان می‌دهد؛ تا آن زمان tooltip و `aria-describedby` آن وجود
+ندارند. خروج موس، کلیک، صفحه‌کلید، تغییر انتخاب، اسکرول، تغییر وضعیت پنجره و
+unmount زمان‌سنج و نمایش را لغو می‌کنند. در پایش جایگاه، `ParkingPage` همین
+نگاشت و راهنما را با حفظ `model` و `inputSize` به‌کار می‌برد؛ حالت بدون مدل
+راهنمای نام اصلی ندارد. مشخصات ورودی و پیش‌پردازش رنگ در کنار کمبو نمایش داده
+نمی‌شوند.
 
 سرویس فقط مدل‌های package شده با پسوند `.hshmodel` را از این مسیرهای
 top-level جست‌وجو می‌کند:
@@ -392,23 +422,31 @@ top-level جست‌وجو می‌کند:
 <service-base>/Models/Plate
 <service-base>/Models/Face
 <service-base>/Models/Palm
+<service-base>/Models/VehicleDetection
+<service-base>/Models/VehicleColor
 <service-base>/Modules/Plate/Models
 <service-base>/Modules/Face/Models
 <service-base>/Modules/Palm/Models
 Models پوشهٔ پروژهٔ HshDetectionEngin.Plate در زنجیرهٔ parentها (Debug)
 Models پوشهٔ پروژهٔ HshDetectionEngin.Face در زنجیرهٔ parentها (Debug)
 Models پوشهٔ پروژهٔ HshDetectionEngin.Palm در زنجیرهٔ parentها (Debug)
+HshDetectionEngin/Models/VehicleDetection در زنجیرهٔ parentها
+HshDetectionEngin/Models/VehicleColor در زنجیرهٔ parentها
 ```
 
 مسیر flat `<service-base>/Models` ممکن است برای lookup داخلی runtime وجود داشته
 باشد، اما catalog سرویس آن را با capabilityهای دیگر مخلوط نمی‌کند؛ catalog هر
 قابلیت را از پوشهٔ اختصاصی همان capability و fallback پروژهٔ مربوط می‌سازد.
 
-catalog برای نمایش، نام منطقی با پسوند `.onnx` را در `name` و مسیر نسبی package
+catalog برای شناسایی داخلی، نام منطقی با پسوند `.onnx` را در `name` و مسیر نسبی package
 با پسوند `.hshmodel` را در `relativePath` برمی‌گرداند. capability از module و نام فایل به‌صورت `Plate`،
-`FaceDetection`، `FaceRecognition`، `PalmDetection` یا `PalmRecognition` تعیین
+`PlateRecognition`، `FaceDetection`، `FaceRecognition`، `PalmDetection`،
+`PalmRecognition`، `VehicleDetection` یا `VehicleColor` تعیین
 می‌شود و برای detectorهای Palm، `detectorKind` نیز در catalog اعلام می‌شود.
-فهرست‌سازی پوشه‌ای است و به یک یا دو model ثابت hard-code نشده است.
+فهرست مدل‌های پلاک، چهره و کف دست از بسته‌های نصب‌شده می‌آید. برای خودرو/شخص،
+`VehicleModelCatalog` سه خانوادهٔ پایه را فهرست می‌کند و بسته‌های اندازهٔ ورودی
+را جداگانه resolve می‌کند؛ مدل‌های رنگ به manifest معتبر `.color.json` نیاز
+دارند. وجود نام در فایل نگاشت نمایشی به‌تنهایی مدل یا گزینهٔ تازه‌ای نصب نمی‌کند.
 
 ## ۸. صفحهٔ مدیریت افراد `/faces`
 
@@ -502,8 +540,9 @@ confidence، Face identity، scope دوربین‌ها و کانال اعلان 
    retention، Artifact retention و Webhook retry؛
 3. `HTTP و امنیت` — Listen URLs چندخطی، Allow loopback without API key و API
    key با header `X-Hsh-Api-Key`؛
-4. `قابلیت و مدل` — Processing modules با وضعیت available/unavailable و
-   Model inventory با نام، module و `HSH package` یا `legacy ONNX`.
+4. `قابلیت‌ها` — فهرست قابلیت‌ها با وضعیت available/unavailable؛ جدول عمومی
+   نام فایل و قالب فنی مدل‌ها در این تب نمایش داده نمی‌شود. انتخاب مدل از کمبوی
+   همان قابلیت با نام مستعار انجام می‌شود.
 
 ## ۱۲. دریافت تصویر و نمایش فعال
 
@@ -629,6 +668,18 @@ Endpointهای اصلی که UI واقعاً استفاده می‌کند:
 GET  /api/v1/service/status              هر 5 ثانیه
 GET  /api/v1/cameras                     هر 5 ثانیه
 GET  /api/v1/cameras/{id}
+GET  /api/v1/parking/options
+GET  /api/v1/parking/cameras
+POST /api/v1/parking/cameras
+PUT/DELETE /api/v1/parking/cameras/{id}
+GET  /api/v1/parking/cameras/{id}/checkpoints
+GET  /api/v1/parking/cameras/{id}/sample
+GET  /api/v1/parking/cameras/{id}/live
+GET  /api/v1/parking/cameras/{id}/history|presence|presence/groups
+GET  /api/v1/parking/history/{eventId}/photo
+POST /api/v1/parking/source-test
+POST /api/v1/parking/preview
+POST /api/v1/parking/discover/live
 PUT  /api/v1/cameras/{id}
 POST /api/v1/cameras
 POST /api/v1/cameras/{id}/start|stop|restart
@@ -656,6 +707,8 @@ GET  /api/v1/settings
 می‌شود، sequence آخر را در `sessionStorage` با کلید
 `hsh-detection-last-sequence` نگه می‌دارد و پس از reconnect از همان sequence
 درخواست replay می‌کند. پیام `historyArtifacts` تصاویر آماده‌شده را به همان شماره و شناسهٔ رخداد در فهرست و جزئیات اضافه می‌کند. پیام `rejectedPlate` فهرست و جزئیات آرشیو ردشده‌ها را به‌روز می‌کند و شمارهٔ ادامهٔ تاریخچهٔ عادی را تغییر نمی‌دهد. پس از اتصال مجدد، رابط فهرست‌ها و جزئیات فعال را دوباره از سرویس می‌خواند تا تصاویر و مشاهده‌های دورهٔ قطعی نیز نمایش داده شوند. polling پنج‌ثانیه‌ای فهرست‌ها نیز فعال است.
+
+در `/parking`، ابتدا `checkpoints` برای همان بازدید و revision خوانده می‌شود و سپس `sample` آغاز می‌شود. فاصلهٔ polling موفق، کمینهٔ فاصلهٔ بررسی و مهلت ابهام با کف یک ثانیه است؛ در نتیجهٔ ناموفق یا خطا ۲٫۵ ثانیه می‌شود. تاریخچه یا ویرایش، درخواست‌های رصد صفحه را متوقف می‌کند؛ پایش سرویس ادامه دارد. جریان MJPEG عادی و جریان تعریف خودکار از WebRTC داشبورد مستقل‌اند. مسیر سازگار `POST /api/v1/parking/discover` و پرس‌وجوی `POST /api/v1/parking/spots/status` در سرویس موجودند ولی صفحهٔ فعلی برای تعریف خودکار از مسیر زنده و برای رصد از `sample` استفاده می‌کند.
 
 ## ۱۴. اندازه‌ها و responsive acceptance
 

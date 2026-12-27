@@ -123,13 +123,11 @@ event را قبل از broadcast ذخیره می‌کند و cursor ترتیبی
 
 ورودی ذخیره‌سازی یک Channel محدود دارد (`Service.Runtime.MaxEventQueueLength`). اگر مصرف‌کننده عقب بماند، رخداد جدید با آزادسازی artifactهایش حذف می‌شود و تعداد حذف‌شده‌ها در `GET /api/v1/service/status` با نام `droppedEventCount` قابل مشاهده است.
 
-### UI مستقل از سرویس
+### میزبانی رابط وب
 
-`DetectionManagerUi` یک پروژهٔ مستقل Vite/React است و سرویس تشخیص هیچ فایل UI
-یا route fallback مربوط به آن را host نمی‌کند. سرویس فقط API، SignalR، stream و
-inference را ارائه می‌کند و UI با `VITE_HSH_API_BASE_URL` به آن وصل می‌شود.
-`http.corsOrigins` برای fetch، snapshot، WHEP و SignalR originهای UI را کنترل
-می‌کند.
+`DetectionManagerUi` یک پروژهٔ مستقل Vite/React است. در توسعه، Vite مسیرهای سرویس را پراکسی می‌کند. برای میزبانی جداگانه می‌توان `VITE_HSH_API_BASE_URL` را تعیین کرد و مبدأ پنل را در `http.corsOrigins` مجاز دانست.
+
+[نسخهٔ نصب‌شده](../../Setup/README.md) با `--installed-web=true` فایل‌های `Web/assets` و ورودی `Web/index.html` را روی همان درگاه سرویس ارائه می‌کند. مسیرهای پنل در مراجعهٔ مستقیم به ورودی وب برمی‌گردند. مسیرهای `/api`، `/hubs`، `/health` و `/assets` از این قاعده مستثنا هستند. در اجرای عادی بدون این گزینه، `/` صفحهٔ وضعیت را نشان می‌دهد.
 
 `HshVisionLab` در این معماری client سرویس نیست. برنامهٔ Windows به‌صورت مستقل
 engineهای داخل solution را اجرا می‌کند، مستقیماً به دوربین وصل می‌شود و نباید

@@ -7,6 +7,7 @@ internal sealed class ParkingCanvas : Control
     private Bitmap? _image;
     private byte[]? _displayedBytes;
     private IReadOnlyList<ParkingBox> _boxes = [];
+    public IReadOnlyList<ParkingBox> ReviewBoxes { get; set; } = [];
     private readonly List<ParkingBox> _visibleBoxes = [];
     public bool PersonMode { get; set; }
     private bool _showVehicleBoxes = true;
@@ -14,6 +15,7 @@ internal sealed class ParkingCanvas : Control
     private bool _hasSavedStates;
     private readonly TextBox _nameEditor = new() { Visible = false };
     private string? _dragId;
+    private string? _dragSupportId;
     private Point _dragStart;
     private PointF _dragOrigin;
     public List<ParkingSpot> Spots { get; } = [];
@@ -67,6 +69,7 @@ internal sealed class ParkingCanvas : Control
 
     public void ShowSampleImage(ParkingSample? sample)
     {
+        ReviewBoxes = [];
         if (!ShowingLiveImage && ReferenceEquals(_displayedBytes, sample?.Jpeg)) return;
         Bitmap? next = sample?.Jpeg is { Length: > 0 } bytes ? DecodeJpeg(bytes) : null;
         _image?.Dispose();
@@ -97,7 +100,8 @@ internal sealed class ParkingCanvas : Control
         if (_showVehicleBoxes)
         {
             foreach (var box in _boxes)
-                if (Spots.Exists(box.Contains)) _visibleBoxes.Add(box);
+                if (Editing || Spots.Count == 0 || Spots.Exists(s => box.Contains(s) || s.SupportPoints?.Any(p => p.X >= box.X && p.X <= box.X + box.Width &&
+                    p.Y >= box.Y && p.Y <= box.Y + box.Height) == true)) _visibleBoxes.Add(box);
         }
         Invalidate();
     }
@@ -179,6 +183,13 @@ internal sealed class ParkingCanvas : Control
         if (_image is not null) g.DrawImage(_image, bounds);
         g.SetClip(bounds);
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (Editing)
+        {
+            using var reviewPen = new Pen(Color.Orange, 2) { DashStyle = DashStyle.Dash };
+            foreach (var b in ReviewBoxes)
+                g.DrawRectangle(reviewPen, bounds.X + (float)b.X * bounds.Width, bounds.Y + (float)b.Y * bounds.Height,
+                    (float)b.Width * bounds.Width, (float)b.Height * bounds.Height);
+        }
         if (!Editing || !ShowingLiveImage)
         {
             using var boxPen = new Pen(Color.DeepSkyBlue, 2);
@@ -189,6 +200,14 @@ internal sealed class ParkingCanvas : Control
         foreach (var spot in Spots)
         {
             Point at = LocationInImage(spot, bounds);
+            if (Editing || SelectedId == spot.Id)
+                foreach (var support in spot.SupportPoints ?? [])
+                {
+                    Point sub = LocationInImage(support.X, support.Y, bounds);
+                    g.DrawLine(Pens.SlateGray, at, sub);
+                    g.FillEllipse(Brushes.DeepSkyBlue, sub.X - 3, sub.Y - 3, 6, 6);
+                    g.DrawEllipse(Pens.White, sub.X - 3, sub.Y - 3, 6, 6);
+                }
             string? state = Editing ? null : _states.GetValueOrDefault(spot.Id)?.State;
             Brush brush = state switch { "occupied" => Brushes.OrangeRed, "empty" => Brushes.MediumSeaGreen, _ => Brushes.SlateGray };
             if (SelectedId == spot.Id) g.DrawEllipse(Pens.Gold, at.X - 9, at.Y - 9, 18, 18);
@@ -220,7 +239,9 @@ internal sealed class ParkingCanvas : Control
     }
 
     private static Point LocationInImage(ParkingSpot spot, Rectangle bounds) =>
-        new(bounds.Left + (int)Math.Round(spot.X * (bounds.Width - 1)), bounds.Top + (int)Math.Round(spot.Y * (bounds.Height - 1)));
+        LocationInImage(spot.X, spot.Y, bounds);
+    private static Point LocationInImage(double x, double y, Rectangle bounds) =>
+        new(bounds.Left + (int)Math.Round(x * (bounds.Width - 1)), bounds.Top + (int)Math.Round(y * (bounds.Height - 1)));
 
     private static PointF Normalize(Point at, Rectangle bounds) =>
         new(Math.Clamp((at.X - bounds.Left) / (float)Math.Max(1, bounds.Width - 1), 0, 1),
@@ -231,6 +252,20 @@ internal sealed class ParkingCanvas : Control
         base.OnMouseDown(e);
         Rectangle bounds = ImageBounds;
         if (e.Button != MouseButtons.Left || !bounds.Contains(e.Location)) return;
+        _dragSupportId = null;
+        if (Editing && !Placing)
+            foreach (var spot in Spots.AsEnumerable().Reverse())
+                foreach (var support in spot.SupportPoints ?? [])
+                {
+                    Point p = LocationInImage(support.X, support.Y, bounds);
+                    if (Math.Abs(p.X - e.X) > 6 || Math.Abs(p.Y - e.Y) > 6) continue;
+                    SpotRequested?.Invoke(spot.Id);
+                    if (SelectedId != spot.Id) return;
+                    _dragId = spot.Id; _dragSupportId = support.Id; _dragStart = e.Location;
+                    _dragOrigin = new((float)support.X, (float)support.Y);
+                    Capture = true;
+                    return;
+                }
         var hit = Spots.LastOrDefault(s =>
         {
             Point p = LocationInImage(s, bounds);
@@ -241,6 +276,11 @@ internal sealed class ParkingCanvas : Control
         if (hit is null)
         {
             if (Editing && Placing) AddRequested?.Invoke(Normalize(e.Location, bounds));
+            else if (Editing)
+            {
+                NameAccepted?.Invoke();
+                if (!Naming) SelectSpot(null);
+            }
             return;
         }
         SpotRequested?.Invoke(hit.Id);
@@ -260,6 +300,16 @@ internal sealed class ParkingCanvas : Control
         int dx = e.X - _dragStart.X, dy = e.Y - _dragStart.Y;
         Size threshold = SystemInformation.DragSize;
         if (Math.Abs(dx) < threshold.Width / 2 && Math.Abs(dy) < threshold.Height / 2) return;
+        if (_dragSupportId is not null)
+        {
+            var spot = Spots[index];
+            double x = Math.Clamp(_dragOrigin.X + dx / (double)Math.Max(1, ImageBounds.Width - 1), 0, 1);
+            double y = Math.Clamp(_dragOrigin.Y + dy / (double)Math.Max(1, ImageBounds.Height - 1), 0, 1);
+            if (x == spot.X && y == spot.Y || spot.SupportPoints!.Any(p => p.Id != _dragSupportId && p.X == x && p.Y == y)) return;
+            Spots[index] = spot with { SupportPoints = spot.SupportPoints!.Select(p => p.Id == _dragSupportId ? p with { X = x, Y = y } : p).ToArray() };
+            UpdateVisibleBoxes();
+            return;
+        }
         Spots[index] = Spots[index] with
         {
             X = Math.Clamp(_dragOrigin.X + dx / (double)Math.Max(1, ImageBounds.Width - 1), 0, 1),

@@ -2,13 +2,17 @@
 
 سرویس Windows مبتنی بر .NET 8 برای اجرای headless موتور تشخیص، مدیریت دوربین‌ها و taskها، ارائهٔ preview زنده و انتشار رخدادهای پایدار تشخیص است.
 
+## اجرای نسخهٔ نصب‌شده
+
+[نصب‌کننده](../Setup/README.md) سرویس را با گزینهٔ `--installed-web=true` ثبت می‌کند. در این حالت، سرویس صفحهٔ اصلی را از `../Web/index.html` و فایل‌های وب را از `../Web/assets` نسبت به پوشهٔ فایل اجرایی ارائه می‌کند. رابط وب و API از یک درگاه استفاده می‌کنند. در نصب تازه، دسترسی فقط از همین رایانه برقرار است.
+
 ## اجرا در توسعه
 
 ```powershell
 dotnet run --project .\HshDetectionService\HshDetectionService.csproj
 ```
 
-سرویس فقط API، SignalR، stream و inference را برای `DetectionManagerUi` ارائه می‌کند و UI اصلی را host نمی‌کند. پنل React در پروژهٔ `DetectionManagerUi` جداگانه build/serve می‌شود و با `VITE_HSH_API_BASE_URL` به این سرویس وصل می‌گردد؛ routeهای `/api` و `/hubs` متعلق به سرویس هستند. `HshVisionLab` مشتری این سرویس نیست و باید به‌صورت مستقل با engineهای داخل solution و اتصال مستقیم به دوربین اجرا شود.
+بدون گزینهٔ میزبانی وب، مسیر `/` صفحهٔ وضعیت سرویس را نشان می‌دهد. پنل توسعه در پروژهٔ `DetectionManagerUi` جداگانه اجرا می‌شود و از طریق پراکسی توسعه یا با تعیین `VITE_HSH_API_BASE_URL` به سرویس وصل می‌شود. `HshVisionLab` مستقل اجرا می‌شود و مستقیماً به دوربین وصل می‌شود.
 
 دریافت فریم در موتور فقط با FFmpeg مستقیم انجام می‌شود. decoder از یک thread
 استفاده می‌کند و پردازش زنده همیشه جدیدترین فریم را برمی‌دارد؛ صف تاریخچهٔ
@@ -30,10 +34,19 @@ data root سرویس برابر پوشهٔ اجرای `HshDetectionService.exe` 
 
 - `config\settings.json`: تنظیمات سرویس با schema سازگار با `AppSettings`؛ فایل مستقل از `HshVisionLab` است
 - `config\service-settings.json`: تنظیمات HTTP، امنیت، retention و triggerها
+- `config\parking.json`: دوربین‌ها، جایگاه‌ها و تنظیمات پایش پارکینگ
 - `database\identity-database.db`: دیتابیس مرکزی SQLite اشخاص، پلاک‌ها، نمونه‌های Face و نمونه‌های Palm
 - `database\events.db`: event log ترتیبی برای replay
 - `media\event-artifacts`: فریم، ROI، crop تشخیص و aligned face
 - `media\rejected-plate-artifacts` برای فریم اصلی و برش پلاکِ خوانش‌های ردشده. جزئیات هر مورد در جدول `RejectedPlateDetections` در `events.db` ذخیره می‌شود.
+
+## پایش پارکینگ بدون رابط کاربری
+
+`ParkingMonitor` به‌صورت hosted service از شروع میزبان اجرا می‌شود؛ پایش به باز شدن `/parking`، polling وضعیت یا اتصال نمایش زنده وابسته نیست. دوربین باید فعال و دارای مدل باشد و میزبان آماده و مجوز معتبر باشد. برای RTSP/USB، نمونه‌بردار تقاضای پایش را روی همان `ParkingFrameHub` نگه می‌دارد: از capture مدیریت‌شدهٔ موجود استفاده می‌کند یا یک decoder مستقل با مالکیت جدیدترین فریم دارد. بستن آخرین بیننده اتصال موردنیاز پایش را آزاد نمی‌کند. بدون بیننده JPEG نمایش زنده ساخته نمی‌شود و بین نمونه‌برداری‌ها فریم پیش‌نمایش خوانده نمی‌شود.
+
+غیرفعال‌سازی یا حذف دوربین و از دست رفتن آمادگی پردازش، تقاضای پایش را آزاد می‌کند؛ با بازگشت آمادگی، پایش بدون درخواست UI از سر گرفته می‌شود. وضعیت اولیه در `parking_spot_checkpoints` ذخیره می‌شود و فقط تغییرهای تأییدشده در `parking_spot_events` ردیف گزارش می‌سازند؛ نبود ردیف جدید به‌تنهایی نشانهٔ توقف سرویس نیست.
+
+اصلاح استقلال اتصال از بیننده باید در خروجی نصب‌شدهٔ سرویس اعمال و سرویس راه‌اندازی مجدد شود. ساخت ایزوله در `.codex-build/verify` یا تازه‌سازی UI، سرویس فعال را ارتقا نمی‌دهد. مراحل آزمون `--parking-background`، بررسی عملی با مرورگر بسته و تفسیر تاریخچه در [راهنمای پایش](../docs/PARKING.fa.md) آمده‌اند.
 
 ## APIهای اصلی
 
@@ -44,6 +57,18 @@ GET  /api/v1/service/status
 GET  /api/v1/service/capabilities
 GET  /api/v1/settings
 PUT  /api/v1/settings
+POST /api/v1/parking/spots/status          (JSON: { "cameraIds": null, "state": 0 })
+GET  /api/v1/parking/options
+GET/POST /api/v1/parking/cameras
+PUT/DELETE /api/v1/parking/cameras/{id}
+GET  /api/v1/parking/cameras/{id}/sample|checkpoints|history|live
+GET  /api/v1/parking/history/{eventId}/photo
+GET  /api/v1/parking/cameras/{id}/presence
+GET  /api/v1/parking/cameras/{id}/presence/groups
+POST /api/v1/parking/source-test
+POST /api/v1/parking/preview
+POST /api/v1/parking/discover
+POST /api/v1/parking/discover/live         (multipart JPEG + JSON)
 
 GET/POST/PUT/DELETE /api/v1/cameras
 POST /api/v1/cameras/{cameraId}/start|stop|restart
@@ -123,8 +148,11 @@ GET /api/v1/streams/{cameraId}/snapshot
 آزمون مستقل ذخیره‌سازی SQLite، تکمیل سناریو، live/replay و انتخاب محتوای کلاینت (بدون دوربین و بدون تغییر دادهٔ سرویس جاری):
 
 ```powershell
-dotnet run --project tests/ScenarioFlow/ScenarioFlow.csproj -p:OutDir=D:/AiPrj/PlateDetector2_VPS_MultiCamera_v13/.codex-build/scenario-tests/ -m:1
+dotnet build tests/ScenarioFlow/ScenarioFlow.csproj --artifacts-path .codex-build/verify --disable-build-servers -m:1 -p:NuGetAudit=false
+dotnet .codex-build/verify/bin/ScenarioFlow/debug/ScenarioFlow.dll
 ```
+
+آزمون‌های مستقل پایش با گزینه‌های `--parking`، `--parking-status`، `--parking-discovery`، `--parking-assignment`، `--parking-cadence` و `--parking-background` از همین خروجی قابل اجرا هستند. پس از بررسی، ابزار `HshDetectionEngin.Tools/Clean-Workspace.ps1` را ابتدا بدون `-Apply` برای پیش‌نمایش و سپس با `-Apply` اجرا کنید. قرارداد تعریف خودکار زنده، نتیجهٔ موقت و فیلتر وضعیت در [مرجع API](../docs/service/04-API.md) آمده است.
 
 کلاینت SignalR به `/hubs/detections` وصل می‌شود و متد `Subscribe(lastSequence)` را صدا می‌زند. اگر cursor در retention موجود نباشد، پیام `cursorExpired` دریافت می‌کند و باید resync کامل انجام دهد.
 برای اتصال مرورگر، origin دقیق UI باید در `http.corsOrigins` تنظیمات HTTP سرویس

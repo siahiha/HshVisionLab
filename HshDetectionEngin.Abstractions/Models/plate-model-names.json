@@ -1,0 +1,17 @@
+{
+  "best": { "fa": "پلاک‌خوان کامل ۱", "en": "Full plate reader 1" },
+  "best_416_static": { "fa": "پلاک‌خوان کامل ۲", "en": "Full plate reader 2" },
+  "best_int8_qdq_experimental": { "fa": "پلاک‌خوان کامل ۱ کم‌حجم (آزمایشی)", "en": "Full plate reader 1 Compact (Experimental)" },
+  "best_416_int8_qdq_experimental": { "fa": "پلاک‌خوان کامل ۲ کم‌حجم (آزمایشی)", "en": "Full plate reader 2 Compact (Experimental)" },
+  "best_416_static_int8_dynamic": { "fa": "پلاک‌خوان کامل ۴ کم‌حجم (آزمایشی)", "en": "Full plate reader 4 Compact (Experimental)" },
+  "EOS_IDR": { "fa": "پلاک‌خوان کامل ۳", "en": "Full plate reader 3" },
+  "plate_yolo": { "fa": "پلاک‌یاب ۱", "en": "Plate finder 1" },
+  "plate_yolo_fallback": { "fa": "پلاک‌یاب ۲", "en": "Plate finder 2" },
+  "SH_plate_106_108": { "fa": "پلاک‌یاب ۳", "en": "Plate finder 3" },
+  "ocr_crnn": { "fa": "نویسه‌خوان ۱", "en": "Character reader 1" },
+  "ocr_cnn": { "fa": "نویسه‌خوان ۲", "en": "Character reader 2" },
+  "chars_best_v26": { "fa": "نویسه‌خوان ۳", "en": "Character reader 3" },
+  "chars_best_v26_int8": { "fa": "نویسه‌خوان ۳ کم‌حجم", "en": "Character reader 3 Compact" },
+  "SH_ocr_fa_107_105": { "fa": "نویسه‌خوان فارسی", "en": "Persian character reader" },
+  "SH_ocr_en_113_114": { "fa": "نویسه‌خوان لاتین", "en": "Latin character reader" }
+}

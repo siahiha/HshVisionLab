@@ -2,7 +2,7 @@ using HshDetectionEngin;
 
 namespace HshDetectionService;
 
-public sealed class ParkingMonitor : BackgroundService
+public sealed class ParkingMonitor : BackgroundService, IParkingSampleReader
 {
     private readonly ParkingSampler _sampler;
 
@@ -19,6 +19,9 @@ public sealed class ParkingMonitor : BackgroundService
         _sampler.WatchLiveAsync(camera, token);
     public Task<ParkingSample?> PreviewAsync(ParkingCamera camera, CancellationToken token) =>
         _sampler.PreviewAsync(camera, token);
+    public Task<ParkingDiscoveryResult> DiscoverSpotsAsync(ParkingCamera camera, ParkingDiscoveryOptions options, CancellationToken token,
+        IProgress<ParkingDiscoveryUpdate>? updates = null, Action<ParkingLiveFrame>? liveFrame = null) =>
+        _sampler.DiscoverSpotsAsync(camera, options, token, updates: updates, liveFrame: liveFrame);
     public Task<byte[]?> TestSourceAsync(ParkingCamera camera, CancellationToken token) =>
         _sampler.TestSourceAsync(camera, token);
     internal Task<byte[]?>? TryTestActiveSourceAsync(string source, string transport, CancellationToken token) =>
