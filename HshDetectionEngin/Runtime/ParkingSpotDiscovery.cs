@@ -71,25 +71,8 @@ public static class ParkingSpotDiscovery
         {
             token.ThrowIfCancellationRequested();
             Track track = stable[i];
-            var owners = claims[i];
-            int index = -1;
-            if (owners.Length > 0)
+            if (!TryResolveSpot(existing, track, claims, i, used, out int index))
             {
-                var best = owners[0];
-                bool tied = owners.Length > 1 && best.Score - owners[1].Score < .2;
-                bool contested = claims.Where((_, j) => j != i)
-                    .Any(other => other.Any(c => c.Index == best.Index && c.Score >= best.Score - .2));
-                if (tied || contested || used.Contains(best.Index))
-                {
-                    MarkForReview(track);
-                    continue;
-                }
-                index = best.Index;
-                used.Add(index);
-            }
-            else if (OverlapsExistingSpot(track, existing))
-            {
-                // Weak evidence of an existing place is a reason to review, never to duplicate it.
                 MarkForReview(track);
                 continue;
             }
@@ -103,12 +86,7 @@ public static class ParkingSpotDiscovery
             }
             if (old is null)
             {
-                string name;
-                do
-                {
-                    name = options.Label.Trim() + (number++).ToString(CultureInfo.InvariantCulture);
-                } while (names.Contains(name));
-                names.Add(name);
+                string name = ReserveProvisionalName(options, names, ref number);
                 optimized = optimized with { Name = name };
             }
             proposals.Add(new(track, optimized, index));
@@ -157,6 +135,45 @@ public static class ParkingSpotDiscovery
         var matcher = new ParkingOccupancy.BoxMatcher(existing);
         return stable.Select(t => Ownership(t, existing, matcher)
             .OrderByDescending(c => c.Score).ThenBy(c => c.Index).ToArray()).ToArray();
+    }
+
+    private static bool TryResolveSpot(
+        IReadOnlyList<ParkingSpot> existing,
+        Track track,
+        (int Index, double Score)[][] claims,
+        int trackIndex,
+        HashSet<int> used,
+        out int index)
+    {
+        var owners = claims[trackIndex];
+        index = -1;
+        if (owners.Length == 0)
+        {
+            // Weak evidence of an existing place is a reason to review, never to duplicate it.
+            return !OverlapsExistingSpot(track, existing);
+        }
+
+        var best = owners[0];
+        bool tied = owners.Length > 1 && best.Score - owners[1].Score < .2;
+        bool contested = claims.Where((_, j) => j != trackIndex)
+            .Any(other => other.Any(c => c.Index == best.Index && c.Score >= best.Score - .2));
+        if (tied || contested || used.Contains(best.Index))
+            return false;
+
+        index = best.Index;
+        used.Add(index);
+        return true;
+    }
+
+    private static string ReserveProvisionalName(ParkingDiscoveryOptions options, HashSet<string> names, ref long number)
+    {
+        string name;
+        do
+        {
+            name = options.Label.Trim() + (number++).ToString(CultureInfo.InvariantCulture);
+        } while (names.Contains(name));
+        names.Add(name);
+        return name;
     }
 
     private static bool OverlapsExistingSpot(Track track, IReadOnlyList<ParkingSpot> existing) =>

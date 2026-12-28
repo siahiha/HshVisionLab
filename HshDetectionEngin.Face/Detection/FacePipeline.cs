@@ -130,17 +130,18 @@ public sealed class FacePipeline : IProcessingPipeline
         List<FaceCandidate> faces = DecodeFaces(outputValues, detectorImage.Size);
         if (faces.Count == 0) return new PipelineResult { Detections = UpdateTracks([]) };
 
+        return ProcessFaceCandidates(context, detectorImage, faces);
+    }
+
+    private PipelineResult ProcessFaceCandidates(ProcessingContext context, Mat detectorImage, List<FaceCandidate> faces)
+    {
         var acceptedDetections = new List<(Rectangle Bounds, float Confidence, string Label, IReadOnlyDictionary<string, object?> Metadata)>(faces.Count);
         var rejectedDetections = new List<AnalysisDetection>();
         float scaleX = context.Image.Width / (float)detectorImage.Width;
         float scaleY = context.Image.Height / (float)detectorImage.Height;
         foreach (FaceCandidate face in faces)
         {
-            int x = Math.Clamp((int)(face.X * scaleX), 0, context.Image.Width - 1);
-            int y = Math.Clamp((int)(face.Y * scaleY), 0, context.Image.Height - 1);
-            int w = Math.Clamp((int)(face.Width * scaleX), 1, context.Image.Width - x);
-            int h = Math.Clamp((int)(face.Height * scaleY), 1, context.Image.Height - y);
-
+            Rectangle bounds = MapFaceBounds(context.Image, face, scaleX, scaleY);
             bool accepted = face.Confidence >= _options.ConfidenceThreshold;
             if (!accepted)
             {
@@ -148,7 +149,7 @@ public sealed class FacePipeline : IProcessingPipeline
                     AnalysisKind.Face,
                     "Face",
                     face.Confidence,
-                    new Rectangle(x, y, w, h),
+                    bounds,
                     null,
                     new Dictionary<string, object?>
                     {
@@ -182,7 +183,7 @@ public sealed class FacePipeline : IProcessingPipeline
                 label = match.Name == "Unknown" ? $"Unknown ({ShortId(match.Id)})" : match.Name;
             }
 
-            acceptedDetections.Add((new Rectangle(x, y, w, h), face.Confidence, label,
+            acceptedDetections.Add((bounds, face.Confidence, label,
                 new Dictionary<string, object?>
                 {
                     ["Accepted"] = true,
@@ -202,6 +203,15 @@ public sealed class FacePipeline : IProcessingPipeline
         List<AnalysisDetection> trackedAccepted = UpdateTracks(acceptedDetections);
         rejectedDetections.AddRange(trackedAccepted);
         return new PipelineResult { Detections = rejectedDetections };
+    }
+
+    private static Rectangle MapFaceBounds(Mat image, FaceCandidate face, float scaleX, float scaleY)
+    {
+        int x = Math.Clamp((int)(face.X * scaleX), 0, image.Width - 1);
+        int y = Math.Clamp((int)(face.Y * scaleY), 0, image.Height - 1);
+        int w = Math.Clamp((int)(face.Width * scaleX), 1, image.Width - x);
+        int h = Math.Clamp((int)(face.Height * scaleY), 1, image.Height - y);
+        return new Rectangle(x, y, w, h);
     }
 
     private List<FaceCandidate> DecodeFaces(IReadOnlyList<OrtValue> outputs, Size targetSize)

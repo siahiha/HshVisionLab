@@ -96,39 +96,7 @@ internal sealed class PlatePipeline : IProcessingPipeline
         _nextProcessTicks = now + Math.Max(1, Stopwatch.Frequency / fps);
         _lastOcrInferenceMs = 0;
 
-        // A combined model emits box and glyph scores in the same tensor.
-        // Filtering glyphs with the box threshold can remove a required digit
-        // even though the box itself confidently passes detection.
-        bool supplementDetector = !_trackOnly && _ocr is null && _options.SupplementaryOcr && _plateDetector.HasCharacterClasses;
-        _plateDetector.UpdateThresholds(_options.Confidence, _options.NmsIoU, _trackOnly ? null :
-            supplementDetector ? Math.Min(.05f, _options.CharacterConfidence) : _options.CharacterConfidence);
-        List<PlateDetection> detections = Deduplicate(_plateDetector.Detect(context.Image));
-        _tracker.Update(detections, maxMisses: Math.Clamp(_options.TrackMaxMisses, 1, 60));
-        var tracks = _tracker.CurrentTracks;
-        if (_ocrCache.Count > 0 || _trackReads.Count > 0)
-        {
-            HashSet<int> activeTracks = tracks.Select(track => track.Id).ToHashSet();
-            foreach (int staleId in _ocrCache.Keys.Where(id => !activeTracks.Contains(id)).ToArray())
-                _ocrCache.Remove(staleId);
-            foreach (int staleId in _trackReads.Keys.Where(id => !activeTracks.Contains(id)).ToArray())
-                _trackReads.Remove(staleId);
-        }
-        List<PlateDetection> plates = detections.Where(d => PersianPlate.IsPlate(d.ClassId)).ToList();
-        List<PlateDetection> detectedCharacters = detections.Where(d => !PersianPlate.IsPlate(d.ClassId)).ToList();
-
-        // A materialized crop list keeps stage two independent from frame
-        // traversal and guarantees one OCR call per plate crop.
-        var plateCrops = new List<(PlateDetection Detection, Rectangle Bounds, int? TrackId)>(plates.Count);
-        foreach (PlateDetection plate in plates)
-        {
-            Rectangle bounds = ExpandBounds(plate, context.Image.Size);
-            if (bounds.Width >= 12 && bounds.Height >= 6)
-            {
-                var match = tracks.FirstOrDefault(track => ReferenceEquals(track.Detection, plate));
-                plateCrops.Add((plate, bounds, match.Detection is null ? null : match.Id));
-            }
-        }
-
+        var plateCrops = DetectAndTrackPlates(context, out var detectedCharacters, out bool supplementDetector);
         var results = new List<AnalysisDetection>(plateCrops.Count);
         foreach (var item in plateCrops)
         {
@@ -145,141 +113,228 @@ internal sealed class PlatePipeline : IProcessingPipeline
                     }));
                 continue;
             }
-            List<PlateDetection> inside = [];
-            List<PlateDetection>? detectorEvidence = null;
-            PlateReadFollowUp? followUp = null;
-            bool? supplementaryAccepted = null;
-            IReadOnlyList<PlateOcrCharacter> recognizedCharacters = Array.Empty<PlateOcrCharacter>();
-            // Prefer the combined model's existing frame output. When OCR is
-            // available, weak/incomplete text goes straight to OCR rather than
-            // spending another detector inference on a preprocessed crop.
-            if (_plateDetector.HasCharacterClasses)
-            {
-                inside = _ocr is null
-                    ? ReadCharacters(context.Image, item.Bounds, detectedCharacters)
-                    : GetCharactersInside(detectedCharacters, item.Bounds.Left, item.Bounds.Top, item.Bounds.Right, item.Bounds.Bottom);
-                if (supplementDetector)
-                {
-                    detectorEvidence = inside;
-                    inside = inside.Where(c => c.Score >= _options.CharacterConfidence).ToList();
-                }
-            }
-            string detectorText = BuildPlateText(inside);
-            string text = detectorText;
-            bool reliableDetectorText = IsReliableDetectorText(inside, text, _options.CharacterConfidence);
-            bool boxAccepted = item.Detection.Score >= _options.Confidence;
-            bool usedOcr = _ocr is not null && boxAccepted && !reliableDetectorText;
-            string? fallbackReason = usedOcr && _plateDetector.HasCharacterClasses
-                ? (text.Length < 8 ? "IncompleteOrLowConfidenceCharacters" : "InvalidTextFormat")
-                : null;
-            float detectorConfidence = inside.Count > 0 ? inside.Average(character => character.Score) : 0;
-            float recognitionConfidence = detectorConfidence;
-            bool canAcceptText = true;
-            bool recognitionFailed = false;
-            bool cachedOcr = false;
-            PlateOcrResult? read = null;
-            if (usedOcr)
-            {
-                try
-                {
-                    read = ReadOcr(context.Image, item.Bounds, item.TrackId, now, out cachedOcr);
-                }
-                catch
-                {
-                    // Preserve the detector box for supplementary analysis even
-                    // when the independent recognizer cannot read this crop.
-                    recognitionFailed = true;
-                    text = "";
-                    recognitionConfidence = 0;
-                }
-            }
 
-            bool usesLatinAlphabet = usedOcr && _ocr!.UsesLatinAlphabet;
-            if (boxAccepted && _options.SupplementaryOcr && !recognitionFailed &&
-                (read is not null || _plateDetector.HasCharacterClasses))
-            {
-                read ??= DetectorRead(inside, detectorEvidence, item.Bounds);
-                read = ReviewRead(read, item.TrackId, cachedOcr, context.CanDeferPlateReads, usesLatinAlphabet, out followUp, out bool ready);
-                supplementaryAccepted = ready;
-            }
-            if (read is not null)
-            {
-                text = read.Text;
-                recognitionConfidence = read.Confidence;
-                canAcceptText = read.CanAcceptText;
-                recognizedCharacters = read.Characters;
-            }
-            string? textRejection = PlateTextValidation.GetTextRejectionReason(text,
-                read is not null ? recognizedCharacters.Count : inside.Count, usesLatinAlphabet, canAcceptText);
-            bool finiteScores = true;
-            recognitionConfidence = EvidenceConfidence(recognitionConfidence, ref finiteScores);
-            bool useDetectorFallback = usedOcr && text.Length == 0 && detectorText.Length > 0;
-            bool evidenceFromOcr = usedOcr && !useDetectorFallback;
-            bool useReadDetails = evidenceFromOcr || (read is not null && !usedOcr && (read.IsSupplemented || text != detectorText));
-            List<Dictionary<string, object?>> characterDetails = useReadDetails
-                ? recognizedCharacters.Select((character, index) => new Dictionary<string, object?>
-                {
-                    ["index"] = index,
-                    ["classId"] = null,
-                    ["symbol"] = character.Symbol,
-                    ["confidence"] = EvidenceConfidence(character.Confidence, ref finiteScores),
-                    ["bounds"] = character.Bounds is RectangleF bounds
-                        ? CharacterBounds(item.Bounds.Left + bounds.X + context.SourceBounds.X,
-                            item.Bounds.Top + bounds.Y + context.SourceBounds.Y, bounds.Width, bounds.Height)
-                        : null
-                }).ToList()
-                : inside.Select((character, index) => new Dictionary<string, object?>
-                {
-                    ["index"] = index,
-                    ["classId"] = character.ClassId,
-                    ["symbol"] = PersianPlate.CharOf(character.Label, character.ClassId),
-                    ["confidence"] = EvidenceConfidence(character.Score, ref finiteScores),
-                    ["bounds"] = CharacterBounds(character.X + context.SourceBounds.X, character.Y + context.SourceBounds.Y,
-                        character.Width, character.Height)
-                }).ToList();
-
-            string? rejectionReason = !boxAccepted ? "LowDetectionConfidence"
-                : recognitionFailed || !finiteScores || !float.IsFinite(_options.CharacterConfidence) ? "RecognitionFailed"
-                : usedOcr && recognitionConfidence < _options.CharacterConfidence ? "LowRecognitionConfidence"
-                : supplementaryAccepted == false && PlateTextValidation.IsValid(text, usesLatinAlphabet) ? "LowRecognitionConfidence"
-                : textRejection;
-            bool accepted = rejectionReason is null;
-            // A rejected read still owns its same-frame evidence. Apply the
-            // display fallback after validation so it cannot authorize a plate.
-            if (useDetectorFallback)
-            {
-                text = detectorText;
-                recognitionConfidence = EvidenceConfidence(detectorConfidence, ref finiteScores);
-            }
-            results.Add(new AnalysisDetection(
-                AnalysisKind.Plate,
-                string.IsNullOrWhiteSpace(text) ? "Plate" : text,
-                item.Detection.Score,
-                item.Bounds,
-                item.TrackId,
-                new Dictionary<string, object?>
-                {
-                    ["Accepted"] = accepted,
-                    ["RejectionReason"] = rejectionReason,
-                    ["PlateReadAttempted"] = !cachedOcr && (usedOcr || _plateDetector.HasCharacterClasses),
-                    ["TextValid"] = textRejection is null,
-                    ["PlateAlphabet"] = usesLatinAlphabet && evidenceFromOcr ? "latin_plate" : "persian_plate",
-                    ["CharacterCount"] = text.Length,
-                    ["CharacterThreshold"] = _options.CharacterConfidence,
-                    ["PlateDetectorBounds"] = detectorBounds,
-                    ["PlateText"] = text,
-                    ["RecognitionConfidence"] = recognitionConfidence,
-                    ["RecognitionModel"] = Path.GetFileName(evidenceFromOcr ? _options.CharacterModelFile : _options.ModelFile),
-                    ["RecognitionSource"] = evidenceFromOcr ? (_plateDetector.HasCharacterClasses ? "OcrFallback" : "Ocr") : "Detector",
-                    ["OcrFallbackReason"] = fallbackReason,
-                    ["Threshold"] = _options.Confidence,
-                    ["OverlayThreshold"] = _options.Confidence,
-                    ["HasCharacterDetails"] = characterDetails.Count > 0,
-                    ["Characters"] = characterDetails
-                })
-            { PlateFollowUp = followUp });
+            results.Add(RecognizePlate(context, item, detectorBounds, detectedCharacters, supplementDetector, now));
         }
         return new PipelineResult { Detections = results };
+    }
+
+    private List<(PlateDetection Detection, Rectangle Bounds, int? TrackId)> DetectAndTrackPlates(
+        ProcessingContext context,
+        out List<PlateDetection> detectedCharacters,
+        out bool supplementDetector)
+    {
+        // A combined model emits box and glyph scores in the same tensor.
+        // Filtering glyphs with the box threshold can remove a required digit
+        // even though the box itself confidently passes detection.
+        supplementDetector = !_trackOnly && _ocr is null && _options.SupplementaryOcr && _plateDetector.HasCharacterClasses;
+        _plateDetector.UpdateThresholds(_options.Confidence, _options.NmsIoU, _trackOnly ? null :
+            supplementDetector ? Math.Min(.05f, _options.CharacterConfidence) : _options.CharacterConfidence);
+        List<PlateDetection> detections = Deduplicate(_plateDetector.Detect(context.Image));
+        _tracker.Update(detections, maxMisses: Math.Clamp(_options.TrackMaxMisses, 1, 60));
+        var tracks = _tracker.CurrentTracks;
+        if (_ocrCache.Count > 0 || _trackReads.Count > 0)
+        {
+            HashSet<int> activeTracks = tracks.Select(track => track.Id).ToHashSet();
+            foreach (int staleId in _ocrCache.Keys.Where(id => !activeTracks.Contains(id)).ToArray())
+                _ocrCache.Remove(staleId);
+            foreach (int staleId in _trackReads.Keys.Where(id => !activeTracks.Contains(id)).ToArray())
+                _trackReads.Remove(staleId);
+        }
+        List<PlateDetection> plates = detections.Where(d => PersianPlate.IsPlate(d.ClassId)).ToList();
+        detectedCharacters = detections.Where(d => !PersianPlate.IsPlate(d.ClassId)).ToList();
+
+        // A materialized crop list keeps stage two independent from frame
+        // traversal and guarantees one OCR call per plate crop.
+        var plateCrops = new List<(PlateDetection Detection, Rectangle Bounds, int? TrackId)>(plates.Count);
+        foreach (PlateDetection plate in plates)
+        {
+            Rectangle bounds = ExpandBounds(plate, context.Image.Size);
+            if (bounds.Width >= 12 && bounds.Height >= 6)
+            {
+                var match = tracks.FirstOrDefault(track => ReferenceEquals(track.Detection, plate));
+                plateCrops.Add((plate, bounds, match.Detection is null ? null : match.Id));
+            }
+        }
+        return plateCrops;
+    }
+
+    private AnalysisDetection RecognizePlate(
+        ProcessingContext context, (PlateDetection Detection, Rectangle Bounds, int? TrackId) item,
+        Rectangle detectorBounds, List<PlateDetection> detectedCharacters,
+        bool supplementDetector, long now)
+    {
+        List<PlateDetection> inside = [];
+        List<PlateDetection>? detectorEvidence = null;
+        PlateReadFollowUp? followUp = null;
+        bool? supplementaryAccepted = null;
+        IReadOnlyList<PlateOcrCharacter> recognizedCharacters = Array.Empty<PlateOcrCharacter>();
+        if (_plateDetector.HasCharacterClasses)
+            inside = SelectDetectorCharacters(context, item.Bounds, detectedCharacters, supplementDetector, out detectorEvidence);
+
+        string detectorText = BuildPlateText(inside);
+        string text = detectorText;
+        bool reliableDetectorText = IsReliableDetectorText(inside, text, _options.CharacterConfidence);
+        bool boxAccepted = item.Detection.Score >= _options.Confidence;
+        bool usedOcr = _ocr is not null && boxAccepted && !reliableDetectorText;
+        string? fallbackReason = usedOcr && _plateDetector.HasCharacterClasses
+            ? (text.Length < 8 ? "IncompleteOrLowConfidenceCharacters" : "InvalidTextFormat")
+            : null;
+        float detectorConfidence = inside.Count > 0 ? inside.Average(character => character.Score) : 0;
+        float recognitionConfidence = detectorConfidence;
+        bool canAcceptText = true;
+        bool cachedOcr = false;
+        PlateOcrResult? read = null;
+        bool recognitionFailed = usedOcr && !TryReadOcr(context, item.Bounds, item.TrackId, now, out read, out cachedOcr);
+        if (recognitionFailed)
+        {
+            text = "";
+            recognitionConfidence = 0;
+        }
+
+        bool usesLatinAlphabet = usedOcr && _ocr!.UsesLatinAlphabet;
+        if (boxAccepted && _options.SupplementaryOcr && !recognitionFailed &&
+            (read is not null || _plateDetector.HasCharacterClasses))
+        {
+            read ??= DetectorRead(inside, detectorEvidence, item.Bounds);
+            read = ReviewRead(read, item.TrackId, cachedOcr, context.CanDeferPlateReads, usesLatinAlphabet, out followUp, out bool ready);
+            supplementaryAccepted = ready;
+        }
+        if (read is not null)
+        {
+            text = read.Text;
+            recognitionConfidence = read.Confidence;
+            canAcceptText = read.CanAcceptText;
+            recognizedCharacters = read.Characters;
+        }
+        string? textRejection = PlateTextValidation.GetTextRejectionReason(text,
+            read is not null ? recognizedCharacters.Count : inside.Count, usesLatinAlphabet, canAcceptText);
+        bool finiteScores = true;
+        recognitionConfidence = EvidenceConfidence(recognitionConfidence, ref finiteScores);
+        bool useDetectorFallback = usedOcr && text.Length == 0 && detectorText.Length > 0;
+        bool evidenceFromOcr = usedOcr && !useDetectorFallback;
+        bool useReadDetails = evidenceFromOcr || (read is not null && !usedOcr && (read.IsSupplemented || text != detectorText));
+        var characterDetails = BuildCharacterDetails(context, item.Bounds, useReadDetails, recognizedCharacters, inside, ref finiteScores);
+
+        string? rejectionReason = !boxAccepted ? "LowDetectionConfidence"
+            : recognitionFailed || !finiteScores || !float.IsFinite(_options.CharacterConfidence) ? "RecognitionFailed"
+            : usedOcr && recognitionConfidence < _options.CharacterConfidence ? "LowRecognitionConfidence"
+            : supplementaryAccepted == false && PlateTextValidation.IsValid(text, usesLatinAlphabet) ? "LowRecognitionConfidence"
+            : textRejection;
+        bool accepted = rejectionReason is null;
+        // A rejected read still owns its same-frame evidence. Apply the
+        // display fallback after validation so it cannot authorize a plate.
+        if (useDetectorFallback)
+        {
+            text = detectorText;
+            recognitionConfidence = EvidenceConfidence(detectorConfidence, ref finiteScores);
+        }
+        return new AnalysisDetection(
+            AnalysisKind.Plate,
+            string.IsNullOrWhiteSpace(text) ? "Plate" : text,
+            item.Detection.Score,
+            item.Bounds,
+            item.TrackId,
+            new Dictionary<string, object?>
+            {
+                ["Accepted"] = accepted,
+                ["RejectionReason"] = rejectionReason,
+                ["PlateReadAttempted"] = !cachedOcr && (usedOcr || _plateDetector.HasCharacterClasses),
+                ["TextValid"] = textRejection is null,
+                ["PlateAlphabet"] = usesLatinAlphabet && evidenceFromOcr ? "latin_plate" : "persian_plate",
+                ["CharacterCount"] = text.Length,
+                ["CharacterThreshold"] = _options.CharacterConfidence,
+                ["PlateDetectorBounds"] = detectorBounds,
+                ["PlateText"] = text,
+                ["RecognitionConfidence"] = recognitionConfidence,
+                ["RecognitionModel"] = Path.GetFileName(evidenceFromOcr ? _options.CharacterModelFile : _options.ModelFile),
+                ["RecognitionSource"] = evidenceFromOcr ? (_plateDetector.HasCharacterClasses ? "OcrFallback" : "Ocr") : "Detector",
+                ["OcrFallbackReason"] = fallbackReason,
+                ["Threshold"] = _options.Confidence,
+                ["OverlayThreshold"] = _options.Confidence,
+                ["HasCharacterDetails"] = characterDetails.Count > 0,
+                ["Characters"] = characterDetails
+            })
+        { PlateFollowUp = followUp };
+    }
+
+    private List<PlateDetection> SelectDetectorCharacters(
+        ProcessingContext context,
+        Rectangle bounds,
+        List<PlateDetection> detectedCharacters,
+        bool supplementDetector,
+        out List<PlateDetection>? detectorEvidence)
+    {
+        // Prefer the combined model's existing frame output. When OCR is
+        // available, weak/incomplete text goes straight to OCR rather than
+        // spending another detector inference on a preprocessed crop.
+        List<PlateDetection> inside = _ocr is null
+            ? ReadCharacters(context.Image, bounds, detectedCharacters)
+            : GetCharactersInside(detectedCharacters, bounds.Left, bounds.Top, bounds.Right, bounds.Bottom);
+        detectorEvidence = null;
+        if (supplementDetector)
+        {
+            detectorEvidence = inside;
+            inside = inside.Where(c => c.Score >= _options.CharacterConfidence).ToList();
+        }
+        return inside;
+    }
+
+    private bool TryReadOcr(
+        ProcessingContext context,
+        Rectangle bounds,
+        int? trackId,
+        long now,
+        out PlateOcrResult? read,
+        out bool cachedOcr)
+    {
+        cachedOcr = false;
+        try
+        {
+            read = ReadOcr(context.Image, bounds, trackId, now, out cachedOcr);
+            return true;
+        }
+        catch
+        {
+            // Preserve the detector box for supplementary analysis even
+            // when the independent recognizer cannot read this crop.
+            read = null;
+            return false;
+        }
+    }
+
+    private static List<Dictionary<string, object?>> BuildCharacterDetails(
+        ProcessingContext context,
+        Rectangle plateBounds,
+        bool useReadDetails,
+        IReadOnlyList<PlateOcrCharacter> recognizedCharacters,
+        List<PlateDetection> inside,
+        ref bool finiteScores)
+    {
+        bool allFinite = finiteScores;
+        List<Dictionary<string, object?>> characterDetails = useReadDetails
+            ? recognizedCharacters.Select((character, index) => new Dictionary<string, object?>
+            {
+                ["index"] = index,
+                ["classId"] = null,
+                ["symbol"] = character.Symbol,
+                ["confidence"] = EvidenceConfidence(character.Confidence, ref allFinite),
+                ["bounds"] = character.Bounds is RectangleF bounds
+                    ? CharacterBounds(plateBounds.Left + bounds.X + context.SourceBounds.X,
+                        plateBounds.Top + bounds.Y + context.SourceBounds.Y, bounds.Width, bounds.Height)
+                    : null
+            }).ToList()
+            : inside.Select((character, index) => new Dictionary<string, object?>
+            {
+                ["index"] = index,
+                ["classId"] = character.ClassId,
+                ["symbol"] = PersianPlate.CharOf(character.Label, character.ClassId),
+                ["confidence"] = EvidenceConfidence(character.Score, ref allFinite),
+                ["bounds"] = CharacterBounds(character.X + context.SourceBounds.X, character.Y + context.SourceBounds.Y,
+                    character.Width, character.Height)
+            }).ToList();
+        finiteScores = allFinite;
+        return characterDetails;
     }
 
     private static float EvidenceConfidence(float value, ref bool finiteScores)

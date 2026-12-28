@@ -1,4 +1,5 @@
 using HshDetectionEngin;
+using Microsoft.AspNetCore.Routing;
 using System.Text.Json;
 
 namespace HshDetectionService;
@@ -18,6 +19,16 @@ public static class ParkingApi
     public static void Map(WebApplication app)
     {
         var group = app.MapGroup("/api/v1/parking");
+        ConfigureEndpointFilter(group);
+        MapParkingStatus(group);
+        MapParkingHistory(group);
+        MapCameraManagement(group);
+        MapCameraStreams(group);
+        MapSpotDiscovery(group);
+    }
+
+    private static void ConfigureEndpointFilter(RouteGroupBuilder group)
+    {
         group.AddEndpointFilter(async (context, next) =>
         {
             context.HttpContext.Response.Headers.CacheControl = "no-store";
@@ -33,7 +44,10 @@ public static class ParkingApi
                 return Results.Json(new { code = error.Code }, statusCode: status);
             }
         });
+    }
 
+    private static void MapParkingStatus(RouteGroupBuilder group)
+    {
         group.MapGet("/options", (ServiceSettingsStore settings) => Results.Ok(new
         {
             sharedCameras = settings.Detection.Cameras.Select(c => new { c.Id, c.Name }),
@@ -42,6 +56,10 @@ public static class ParkingApi
         }));
         group.MapGet("/cameras", (ParkingStore store) => Results.Ok(store.Cameras.Select(CameraResponse)));
         group.MapPost("/spots/status", ParkingSpotStatusApi.Read);
+    }
+
+    private static void MapParkingHistory(RouteGroupBuilder group)
+    {
         group.MapGet("/cameras/{id}/history", (string id, long? before, int? limit, DateTimeOffset? fromUtc, DateTimeOffset? untilUtc, ParkingHistoryStore history) =>
             fromUtc >= untilUtc ? Results.BadRequest(new { code = "invalid_date_range" }) :
             Results.Ok(history.Read(id, before, limit ?? 50, fromUtc, untilUtc)));
@@ -72,6 +90,10 @@ public static class ParkingApi
             Results.Ok(history.ReadPresenceGroups(id, offset ?? 0, through, limit ?? 50, fromUtc, untilUtc, merge.Filter)));
         group.MapGet("/history/{eventId}/photo", (string eventId, ParkingHistoryStore history) =>
             history.OpenPhoto(eventId) is { } jpeg ? Results.Stream(jpeg, "image/jpeg") : Results.NotFound());
+    }
+
+    private static void MapCameraManagement(RouteGroupBuilder group)
+    {
         group.MapPost("/cameras", (ParkingCamera draft, ParkingStore store) =>
             Results.Ok(CameraResponse(store.Create(draft))));
         group.MapPut("/cameras/{id}", UpdateCamera);
@@ -89,6 +111,10 @@ public static class ParkingApi
                 return Results.Conflict(new { code = "parking_conflict" });
             return Results.Ok(history.ReadInitialSample(camera));
         });
+    }
+
+    private static void MapCameraStreams(RouteGroupBuilder group)
+    {
         group.MapGet("/cameras/{id}/sample", (
             string id,
             long? revision,
@@ -127,6 +153,10 @@ public static class ParkingApi
             return jpeg is { Length: > 0 } ? Results.File(jpeg, "image/jpeg") :
                 Results.Json(new { code = "parking_unavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable);
         });
+    }
+
+    private static void MapSpotDiscovery(RouteGroupBuilder group)
+    {
         group.MapPost("/discover", async (ParkingDiscoveryRequest request, ParkingStore store, HttpContext context, CancellationToken ct) =>
         {
             if (request.Camera is null || request.Options is null)

@@ -24,25 +24,46 @@ public static class ScenarioEngine
                 (DetectionRepeatPolicy.ObservedAt(anchor) - DetectionRepeatPolicy.ObservedAt(item)).TotalMilliseconds <= window)).ToArray();
         if (!candidates.Any(item => item.Sequence == anchor.Sequence)) return null;
 
+        var required = RequiredObservationKinds(profile);
+        string[] kindOrder = ["plate", "face", "palm"];
+        var selected = SelectObservations(profile, anchor, candidates, required, kindOrder);
+        if (selected is null) return null;
+        if (window > 0 && (selected.Values.Max(DetectionRepeatPolicy.ObservedAt) - selected.Values.Min(DetectionRepeatPolicy.ObservedAt)).TotalMilliseconds > window)
+            return null;
+
+        var result = CreateScenario(profile, anchor, selected);
+        SetObservationMetadata(result, anchor, selected);
+        SetScenarioMetadata(result, profile, selected, required, kindOrder);
+        ClassifyScenario(result, selected);
+        return result;
+    }
+
+    private static HashSet<string> RequiredObservationKinds(ClientSubscriptionProfile profile)
+    {
         var required = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (profile.PlateRequired || profile.Mode == "Plate") required.Add("plate");
         if (profile.FaceRequired || profile.Mode == "KnownFace") required.Add("face");
         if (profile.PalmRequired || profile.Mode is "Palm" or "KnownPalm") required.Add("palm");
+        return required;
+    }
+
+    private static Dictionary<string, DetectionEventEnvelope>? SelectObservations(
+        ClientSubscriptionProfile profile,
+        DetectionEventEnvelope anchor,
+        DetectionEventEnvelope[] candidates,
+        HashSet<string> required,
+        string[] kindOrder)
+    {
         var selected = new Dictionary<string, DetectionEventEnvelope>();
-        string[] kindOrder = ["plate", "face", "palm"];
         foreach (string kind in kindOrder)
         {
             bool include = kind == "plate" ? profile.IncludePlate : kind == "face" ? profile.IncludeFace : profile.IncludePalm;
             if (!include && !required.Contains(kind)) continue;
-            DetectionEventEnvelope[] eligible = candidates.Where(item => item.Components.TryGetValue(kind, out JsonObject? component) &&
-                (kind == "plate" || ((kind == "face" ? profile.IncludeUnknownFace : profile.IncludeUnknownPalm) &&
-                    !(kind == "face" && profile.Mode == "KnownFace") && !(kind == "palm" && profile.Mode == "KnownPalm")) ||
-                    component["recognitionStatus"]?.GetValue<string>() == "Matched"))
-                .GroupBy(item => Identity(item.Components[kind]), StringComparer.OrdinalIgnoreCase)
-                .Select(group => group.OrderByDescending(DetectionRepeatPolicy.ObservedAt).ThenByDescending(item => item.Sequence).First()).ToArray();
+            DetectionEventEnvelope[] eligible = LatestEligibleByIdentity(profile, candidates, kind);
             // Multiple possible people/plates are ambiguous. Never silently attach
             // another person's evidence to a required component.
-            if (required.Count <= 1 && anchor.Components.ContainsKey(kind) && eligible.Any(item => item.Sequence == anchor.Sequence)) selected[kind] = anchor;
+            if (required.Count <= 1 && anchor.Components.ContainsKey(kind) && eligible.Any(item => item.Sequence == anchor.Sequence))
+                selected[kind] = anchor;
             else if (eligible.Length == 1) selected[kind] = eligible[0];
             else if (required.Contains(kind)) return null;
         }
@@ -52,9 +73,23 @@ public static class ScenarioEngine
             return null;
         if (required.Count == 0 && !selected.Values.Any(item => item.Sequence == anchor.Sequence))
             return null;
-        if (window > 0 && (selected.Values.Max(DetectionRepeatPolicy.ObservedAt) - selected.Values.Min(DetectionRepeatPolicy.ObservedAt)).TotalMilliseconds > window)
-            return null;
+        return selected;
+    }
 
+    private static DetectionEventEnvelope[] LatestEligibleByIdentity(
+        ClientSubscriptionProfile profile, DetectionEventEnvelope[] candidates, string kind)
+    {
+        return candidates.Where(item => item.Components.TryGetValue(kind, out JsonObject? component) &&
+            (kind == "plate" || ((kind == "face" ? profile.IncludeUnknownFace : profile.IncludeUnknownPalm) &&
+                !(kind == "face" && profile.Mode == "KnownFace") && !(kind == "palm" && profile.Mode == "KnownPalm")) ||
+                component["recognitionStatus"]?.GetValue<string>() == "Matched"))
+            .GroupBy(item => Identity(item.Components[kind]), StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.OrderByDescending(DetectionRepeatPolicy.ObservedAt).ThenByDescending(item => item.Sequence).First()).ToArray();
+    }
+
+    private static DetectionEventEnvelope CreateScenario(
+        ClientSubscriptionProfile profile, DetectionEventEnvelope anchor, Dictionary<string, DetectionEventEnvelope> selected)
+    {
         var result = new DetectionEventEnvelope
         {
             RecordKind = "Scenario",
@@ -72,6 +107,12 @@ public static class ScenarioEngine
             result.Components[kind] = (JsonObject)observation.Components[kind].DeepClone();
             if (profile.IncludeArtifacts) result.Artifacts.AddRange(observation.Artifacts);
         }
+        return result;
+    }
+
+    private static void SetObservationMetadata(
+        DetectionEventEnvelope result, DetectionEventEnvelope anchor, Dictionary<string, DetectionEventEnvelope> selected)
+    {
         result.Source["sourceFrameSequence"] = DetectionRepeatPolicy.FrameNumber(anchor);
         result.Source["processingSessionId"] = (anchor.Source["lastSeenSessionId"] ?? anchor.Source["processingSessionId"])?.ToString();
         result.Source["sourceFrameSequences"] = new JsonArray(selected.Values.Select(DetectionRepeatPolicy.FrameNumber).Distinct().Select(frame => JsonValue.Create(frame)).ToArray());
@@ -82,6 +123,15 @@ public static class ScenarioEngine
         result.Source["associationAgeMs"] = (int)(selected.Values.Max(DetectionRepeatPolicy.ObservedAt) - selected.Values.Min(DetectionRepeatPolicy.ObservedAt)).TotalMilliseconds;
         result.Source["observationFrames"] = new JsonObject(selected.Select(pair => new KeyValuePair<string, JsonNode?>(pair.Key, JsonValue.Create(DetectionRepeatPolicy.Frame(pair.Value)))));
         result.Source["observationTimes"] = new JsonObject(selected.Select(pair => new KeyValuePair<string, JsonNode?>(pair.Key, JsonValue.Create(DetectionRepeatPolicy.ObservedAt(pair.Value)))));
+    }
+
+    private static void SetScenarioMetadata(
+        DetectionEventEnvelope result,
+        ClientSubscriptionProfile profile,
+        Dictionary<string, DetectionEventEnvelope> selected,
+        HashSet<string> required,
+        string[] kindOrder)
+    {
         result.Source["requiredKinds"] = new JsonArray(required.OrderBy(kind => kind).Select(kind => JsonValue.Create(kind)).ToArray());
         // Keep the configured presentation axis with the completed record: the
         // callback that supplied the final required observation is not its axis.
@@ -104,6 +154,10 @@ public static class ScenarioEngine
         result.Source["taskIds"] = new JsonArray(selected.Values.Select(item => Text(item.Source, "taskId")).Distinct().Select(value => JsonValue.Create(value)).ToArray());
         result.Source["includeArtifacts"] = profile.IncludeArtifacts;
         result.Source["associationType"] = "Scenario";
+    }
+
+    private static void ClassifyScenario(DetectionEventEnvelope result, Dictionary<string, DetectionEventEnvelope> selected)
+    {
         result.Scenario = selected.ContainsKey("plate") && selected.ContainsKey("face") && selected.ContainsKey("palm") ? "PlateFacePalmAssociation" :
             selected.ContainsKey("plate") && selected.ContainsKey("face") ? "PlateFaceAssociation" :
             selected.ContainsKey("plate") && selected.ContainsKey("palm") ? "PlatePalmAssociation" :
@@ -119,7 +173,6 @@ public static class ScenarioEngine
             "FaceRecognition" => Known(result, "face") ? "FaceRecognized" : "FaceUnknown",
             _ => Known(result, "palm") ? "PalmRecognized" : "PalmUnknown"
         };
-        return result;
     }
 
     public static string CompletionKey(DetectionEventEnvelope item) =>

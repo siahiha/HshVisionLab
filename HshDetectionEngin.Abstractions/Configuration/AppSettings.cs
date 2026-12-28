@@ -69,104 +69,117 @@ public sealed class AppSettings
                 loaded.Cameras ??= [];
                 using var document = JsonDocument.Parse(json);
                 MigrateLegacyThreadSetting(document.RootElement, loaded);
-                if (document.RootElement.TryGetProperty("Cameras", out JsonElement camerasElement) && camerasElement.ValueKind == JsonValueKind.Array)
-                {
-                    JsonElement[] cameraJson = camerasElement.EnumerateArray().ToArray();
-                    for (int index = 0; index < loaded.Cameras.Count && index < cameraJson.Length; index++)
-                    {
-                        if (!cameraJson[index].TryGetProperty("ProcessingSchemaVersion", out _))
-                        {
-                            loaded.Cameras[index].ProcessingSchemaVersion = 0;
-                        }
-                    }
-                }
+                MarkUnversionedCameras(document.RootElement, loaded);
+
                 if (loaded.Cameras.Count == 0)
-                {
-                    var legacy = new CameraSettings
-                    {
-                        Name = "Camera 1",
-                        SourceUrl = loaded.SourceUrl,
-                        ModelFile = loaded.ModelFile,
-                        PlateEnabled = loaded.PlateEnabled,
-                        FaceModelFile = loaded.FaceModelFile,
-                        FaceEnabled = loaded.FaceEnabled,
-                        FaceInputSize = loaded.FaceInputSize,
-                        FaceConfidence = loaded.FaceConfidence,
-                        FaceMatchIou = loaded.FaceMatchIou,
-                        FaceTrackMaxMisses = loaded.FaceTrackMaxMisses,
-                        FaceRecordConfidence = loaded.FaceRecordConfidence,
-                        FacePreprocessing = loaded.FacePreprocessing,
-                        FaceMaxFps = loaded.FaceMaxFps,
-                        FaceNmsThreshold = loaded.FaceNmsThreshold,
-                        FaceTopK = loaded.FaceTopK,
-                        FaceUnknownMatchThreshold = loaded.FaceUnknownMatchThreshold,
-                        FaceEventCooldownSeconds = loaded.FaceEventCooldownSeconds,
-                        FaceRecognitionEnabled = loaded.FaceRecognitionEnabled,
-                        FaceRecognitionModelFile = loaded.FaceRecognitionModelFile,
-                        FaceRecognitionThreshold = loaded.FaceRecognitionThreshold,
-                        Transport = loaded.Transport,
-                        ReconnectDelaySec = loaded.ReconnectDelaySec,
-                        Confidence = loaded.Confidence,
-                        NmsIoU = loaded.NmsIoU,
-                        MaxFps = loaded.MaxFps,
-                        InputSize = loaded.InputSize,
-                        Threads = loaded.Threads,
-                        DrawBoxes = loaded.DrawBoxes,
-                        DetectionOverlayHoldMs = loaded.DetectionOverlayHoldMs,
-                        MotionGateEnabled = loaded.MotionGateEnabled,
-                        MotionFps = loaded.MotionFps,
-                        MotionThreshold = loaded.MotionThreshold,
-                        MotionChangedPercent = loaded.MotionChangedPercent,
-                        MotionRoiScalePercent = loaded.MotionRoiScalePercent,
-                        MotionHoldMs = loaded.MotionHoldMs,
-                        ActiveDetectionFps = loaded.ActiveDetectionFps,
-                        IdleDetectionFps = loaded.IdleDetectionFps,
-                        RoiLeft = loaded.RoiLeft,
-                        RoiTop = loaded.RoiTop,
-                        RoiRight = loaded.RoiRight,
-                        RoiBottom = loaded.RoiBottom,
-                        RoiEnabled = loaded.RoiEnabled,
-                        RoiPolygon = loaded.RoiPolygon ?? [],
-                        Rois = loaded.Rois ?? [],
-                        TrackMaxMisses = loaded.TrackMaxMisses,
-                        PlatePreprocessing = loaded.PlatePreprocessing,
-                        ProcessingSchemaVersion = 0
-                    };
-                    legacy.EnsureProcessingDefaults();
-                    loaded.Cameras.Add(legacy);
-                    loaded.SelectedCameraId = legacy.Id;
-                }
+                    ImportLegacyCamera(loaded);
                 else
-                {
-                    foreach (var c in loaded.Cameras)
-                    {
-                        c.Id = string.IsNullOrWhiteSpace(c.Id) ? Guid.NewGuid().ToString("N") : c.Id;
-                        c.FaceModelFile ??= "face_yunet_2023mar.onnx";
-                        c.FaceInputSize = c.FaceInputSize <= 0 ? 640 : c.FaceInputSize;
-                        c.FaceConfidence = c.FaceConfidence <= 0 ? 0.8f : c.FaceConfidence;
-                        c.FaceRecordConfidence = c.FaceRecordConfidence <= 0 ? 0.8f : c.FaceRecordConfidence;
-                        c.FaceRecognitionModelFile ??= "face_recognition_sface_2021dec.onnx";
-                        c.FaceRecognitionThreshold = c.FaceRecognitionThreshold <= 0 ? 0.40f : c.FaceRecognitionThreshold;
-                        c.FaceMatchIou = c.FaceMatchIou <= 0 ? 0.25f : c.FaceMatchIou;
-                        c.FaceTrackMaxMisses = c.FaceTrackMaxMisses <= 0 ? 10 : c.FaceTrackMaxMisses;
-                        c.FacePreprocessing ??= "None";
-                        c.FaceMaxFps = c.FaceMaxFps <= 0 ? 8 : c.FaceMaxFps;
-                        c.FaceNmsThreshold = c.FaceNmsThreshold <= 0 ? 0.3f : c.FaceNmsThreshold;
-                        c.FaceTopK = c.FaceTopK <= 0 ? 5000 : c.FaceTopK;
-                        c.FaceUnknownMatchThreshold = c.FaceUnknownMatchThreshold <= 0 ? 0.35f : c.FaceUnknownMatchThreshold;
-                        c.FaceEventCooldownSeconds = c.FaceEventCooldownSeconds <= 0 ? 60 : c.FaceEventCooldownSeconds;
-                        c.Rois ??= [];
-                        c.RoiPolygon ??= [];
-                        c.EnsureProcessingDefaults();
-                    }
-                    loaded.SelectedCameraId ??= loaded.Cameras[0].Id;
-                }
+                    NormalizeSavedCameras(loaded);
+
                 return loaded;
             }
         }
         catch { }
 
         return new AppSettings();
+    }
+
+    private static void MarkUnversionedCameras(JsonElement root, AppSettings loaded)
+    {
+        if (root.TryGetProperty("Cameras", out JsonElement camerasElement) && camerasElement.ValueKind == JsonValueKind.Array)
+        {
+            JsonElement[] cameraJson = camerasElement.EnumerateArray().ToArray();
+            for (int index = 0; index < loaded.Cameras.Count && index < cameraJson.Length; index++)
+            {
+                if (!cameraJson[index].TryGetProperty("ProcessingSchemaVersion", out _))
+                {
+                    loaded.Cameras[index].ProcessingSchemaVersion = 0;
+                }
+            }
+        }
+    }
+
+    private static void ImportLegacyCamera(AppSettings loaded)
+    {
+        var legacy = new CameraSettings
+        {
+            Name = "Camera 1",
+            SourceUrl = loaded.SourceUrl,
+            ModelFile = loaded.ModelFile,
+            PlateEnabled = loaded.PlateEnabled,
+            FaceModelFile = loaded.FaceModelFile,
+            FaceEnabled = loaded.FaceEnabled,
+            FaceInputSize = loaded.FaceInputSize,
+            FaceConfidence = loaded.FaceConfidence,
+            FaceMatchIou = loaded.FaceMatchIou,
+            FaceTrackMaxMisses = loaded.FaceTrackMaxMisses,
+            FaceRecordConfidence = loaded.FaceRecordConfidence,
+            FacePreprocessing = loaded.FacePreprocessing,
+            FaceMaxFps = loaded.FaceMaxFps,
+            FaceNmsThreshold = loaded.FaceNmsThreshold,
+            FaceTopK = loaded.FaceTopK,
+            FaceUnknownMatchThreshold = loaded.FaceUnknownMatchThreshold,
+            FaceEventCooldownSeconds = loaded.FaceEventCooldownSeconds,
+            FaceRecognitionEnabled = loaded.FaceRecognitionEnabled,
+            FaceRecognitionModelFile = loaded.FaceRecognitionModelFile,
+            FaceRecognitionThreshold = loaded.FaceRecognitionThreshold,
+            Transport = loaded.Transport,
+            ReconnectDelaySec = loaded.ReconnectDelaySec,
+            Confidence = loaded.Confidence,
+            NmsIoU = loaded.NmsIoU,
+            MaxFps = loaded.MaxFps,
+            InputSize = loaded.InputSize,
+            Threads = loaded.Threads,
+            DrawBoxes = loaded.DrawBoxes,
+            DetectionOverlayHoldMs = loaded.DetectionOverlayHoldMs,
+            MotionGateEnabled = loaded.MotionGateEnabled,
+            MotionFps = loaded.MotionFps,
+            MotionThreshold = loaded.MotionThreshold,
+            MotionChangedPercent = loaded.MotionChangedPercent,
+            MotionRoiScalePercent = loaded.MotionRoiScalePercent,
+            MotionHoldMs = loaded.MotionHoldMs,
+            ActiveDetectionFps = loaded.ActiveDetectionFps,
+            IdleDetectionFps = loaded.IdleDetectionFps,
+            RoiLeft = loaded.RoiLeft,
+            RoiTop = loaded.RoiTop,
+            RoiRight = loaded.RoiRight,
+            RoiBottom = loaded.RoiBottom,
+            RoiEnabled = loaded.RoiEnabled,
+            RoiPolygon = loaded.RoiPolygon ?? [],
+            Rois = loaded.Rois ?? [],
+            TrackMaxMisses = loaded.TrackMaxMisses,
+            PlatePreprocessing = loaded.PlatePreprocessing,
+            ProcessingSchemaVersion = 0
+        };
+        legacy.EnsureProcessingDefaults();
+        loaded.Cameras.Add(legacy);
+        loaded.SelectedCameraId = legacy.Id;
+    }
+
+    private static void NormalizeSavedCameras(AppSettings loaded)
+    {
+        foreach (var camera in loaded.Cameras)
+        {
+            camera.Id = string.IsNullOrWhiteSpace(camera.Id) ? Guid.NewGuid().ToString("N") : camera.Id;
+            camera.FaceModelFile ??= "face_yunet_2023mar.onnx";
+            camera.FaceInputSize = camera.FaceInputSize <= 0 ? 640 : camera.FaceInputSize;
+            camera.FaceConfidence = camera.FaceConfidence <= 0 ? 0.8f : camera.FaceConfidence;
+            camera.FaceRecordConfidence = camera.FaceRecordConfidence <= 0 ? 0.8f : camera.FaceRecordConfidence;
+            camera.FaceRecognitionModelFile ??= "face_recognition_sface_2021dec.onnx";
+            camera.FaceRecognitionThreshold = camera.FaceRecognitionThreshold <= 0 ? 0.40f : camera.FaceRecognitionThreshold;
+            camera.FaceMatchIou = camera.FaceMatchIou <= 0 ? 0.25f : camera.FaceMatchIou;
+            camera.FaceTrackMaxMisses = camera.FaceTrackMaxMisses <= 0 ? 10 : camera.FaceTrackMaxMisses;
+            camera.FacePreprocessing ??= "None";
+            camera.FaceMaxFps = camera.FaceMaxFps <= 0 ? 8 : camera.FaceMaxFps;
+            camera.FaceNmsThreshold = camera.FaceNmsThreshold <= 0 ? 0.3f : camera.FaceNmsThreshold;
+            camera.FaceTopK = camera.FaceTopK <= 0 ? 5000 : camera.FaceTopK;
+            camera.FaceUnknownMatchThreshold = camera.FaceUnknownMatchThreshold <= 0 ? 0.35f : camera.FaceUnknownMatchThreshold;
+            camera.FaceEventCooldownSeconds = camera.FaceEventCooldownSeconds <= 0 ? 60 : camera.FaceEventCooldownSeconds;
+            camera.Rois ??= [];
+            camera.RoiPolygon ??= [];
+            camera.EnsureProcessingDefaults();
+        }
+        loaded.SelectedCameraId ??= loaded.Cameras[0].Id;
     }
 
     private static void MigrateLegacyThreadSetting(JsonElement root, AppSettings settings)

@@ -48,100 +48,124 @@ public sealed partial class EventStore : IDisposable
         {
             ThrowIfDisposed();
             using SqliteTransaction transaction = _connection.BeginTransaction();
+
             using SqliteCommand insert = _connection.CreateCommand();
-            insert.Transaction = transaction;
-            insert.CommandText = "INSERT INTO DetectionEvents(EventId, EventType, Scenario, OccurredAtUtc, PayloadJson, RecordKind, CameraId) VALUES ($id, $type, $scenario, $occurred, $payload, $kind, $camera); SELECT last_insert_rowid();";
-            Add(insert, "$kind", envelope.RecordKind);
-            Add(insert, "$camera", envelope.Source["cameraId"]?.ToString() ?? "");
-            Add(insert, "$id", envelope.EventId);
-            Add(insert, "$type", envelope.EventType);
-            Add(insert, "$scenario", envelope.Scenario);
-            Add(insert, "$occurred", envelope.OccurredAtUtc.ToUniversalTime().ToString("O"));
-            Add(insert, "$payload", "{}");
-            long sequence = Convert.ToInt64(insert.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
+            long sequence = InsertEventRow(insert, transaction, envelope);
             envelope.Sequence = sequence;
 
             using SqliteCommand update = _connection.CreateCommand();
-            update.Transaction = transaction;
-            update.CommandText = "UPDATE DetectionEvents SET PayloadJson = $payload WHERE Sequence = $sequence;";
-            // Scenario storage owns references only. Components and images are
-            // hydrated from the original observations for API compatibility.
-            DetectionEventEnvelope payload = envelope;
-            if (envelope.RecordKind == "Scenario")
-            {
-                payload = JsonSerializer.Deserialize<DetectionEventEnvelope>(JsonSerializer.Serialize(envelope, ServiceJson.Options), ServiceJson.Options)!;
-                payload.Components.Clear();
-                payload.Artifacts.Clear();
-                foreach ((string kind, long detectionId) in envelope.DetectionIds)
-                {
-                    using SqliteCommand reference = _connection.CreateCommand();
-                    reference.Transaction = transaction;
-                    reference.CommandText = "INSERT INTO ScenarioDetections(EventSequence, ComponentKind, DetectionSequence) SELECT $event, $kind, Sequence FROM DetectionEvents WHERE Sequence = $detection AND RecordKind = 'Detection';";
-                    Add(reference, "$event", sequence);
-                    Add(reference, "$kind", kind);
-                    Add(reference, "$detection", detectionId);
-                    if (reference.ExecuteNonQuery() != 1)
-                        throw new InvalidDataException("Scenario observation reference is unavailable.");
-                }
-            }
-            Add(update, "$payload", JsonSerializer.Serialize(payload, ServiceJson.Options));
-            Add(update, "$sequence", sequence);
-            update.ExecuteNonQuery();
+            WriteEventPayload(update, transaction, envelope, sequence);
+            WriteEventHistory(transaction, envelope, sequence, historyKey);
+            WriteScenarioCompletion(transaction, envelope, sequence, invocations);
 
-            if (!string.IsNullOrWhiteSpace(historyKey))
-            {
-                using SqliteCommand detectionHistory = _connection.CreateCommand();
-                detectionHistory.Transaction = transaction;
-                detectionHistory.CommandText = "INSERT INTO DetectionHistory(EventSequence, HistoryKey, OccurredAtUtc) VALUES ($sequence, $key, $occurred);";
-                Add(detectionHistory, "$sequence", sequence);
-                Add(detectionHistory, "$key", historyKey);
-                Add(detectionHistory, "$occurred", envelope.OccurredAtUtc.ToUniversalTime().ToString("O"));
-                detectionHistory.ExecuteNonQuery();
-            }
-
-            if (envelope.Trigger["matchingTriggerKeys"] is JsonObject triggerKeys)
-            {
-                foreach ((string triggerId, JsonNode? keyNode) in triggerKeys)
-                {
-                    if (keyNode?.GetValue<string>() is not string triggerKey) continue;
-                    using SqliteCommand history = _connection.CreateCommand();
-                    history.Transaction = transaction;
-                    history.CommandText = "INSERT INTO TriggerHistory(EventSequence, TriggerId, TriggerKey, OccurredAtUtc) VALUES ($sequence, $triggerId, $triggerKey, $occurred);";
-                    Add(history, "$sequence", sequence);
-                    Add(history, "$triggerId", triggerId);
-                    Add(history, "$triggerKey", ScenarioEngine.NormalizeTriggerKey(triggerKey));
-                    Add(history, "$occurred", envelope.OccurredAtUtc.ToUniversalTime().ToString("O"));
-                    history.ExecuteNonQuery();
-                }
-            }
-
-            if (envelope.RecordKind == "Scenario")
-            {
-                using SqliteCommand completion = _connection.CreateCommand();
-                completion.Transaction = transaction;
-                completion.CommandText = "INSERT INTO ScenarioCompletions(CompletionKey, EventSequence) VALUES ($key, $sequence);";
-                Add(completion, "$key", ScenarioEngine.CompletionKey(envelope));
-                Add(completion, "$sequence", sequence);
-                completion.ExecuteNonQuery();
-            }
-            if (invocations is not null && envelope.RecordKind == "Scenario")
-            {
-                foreach (InvocationDefinition invocation in invocations.Where(item => item.Enabled))
-                {
-                    using SqliteCommand job = _connection.CreateCommand();
-                    job.Transaction = transaction;
-                    job.CommandText = "INSERT OR IGNORE INTO InvocationJobs(EventSequence, EventId, InvocationId, Status, AttemptCount, CreatedAtUtc) VALUES ($sequence, $eventId, $invocationId, 'Pending', 0, $created);";
-                    Add(job, "$sequence", sequence);
-                    Add(job, "$eventId", envelope.EventId);
-                    Add(job, "$invocationId", invocation.Id);
-                    Add(job, "$created", DateTime.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
-                    job.ExecuteNonQuery();
-                }
-            }
             transaction.Commit();
             if (awaitArtifacts && envelope.RecordKind == "Scenario")
                 _scenariosAwaitingArtifacts.Add(sequence);
             return envelope;
+        }
+    }
+
+    private static long InsertEventRow(
+        SqliteCommand insert, SqliteTransaction transaction, DetectionEventEnvelope envelope)
+    {
+        insert.Transaction = transaction;
+        insert.CommandText = "INSERT INTO DetectionEvents(EventId, EventType, Scenario, OccurredAtUtc, PayloadJson, RecordKind, CameraId) VALUES ($id, $type, $scenario, $occurred, $payload, $kind, $camera); SELECT last_insert_rowid();";
+        Add(insert, "$kind", envelope.RecordKind);
+        Add(insert, "$camera", envelope.Source["cameraId"]?.ToString() ?? "");
+        Add(insert, "$id", envelope.EventId);
+        Add(insert, "$type", envelope.EventType);
+        Add(insert, "$scenario", envelope.Scenario);
+        Add(insert, "$occurred", envelope.OccurredAtUtc.ToUniversalTime().ToString("O"));
+        Add(insert, "$payload", "{}");
+        return Convert.ToInt64(insert.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private void WriteEventPayload(
+        SqliteCommand update, SqliteTransaction transaction, DetectionEventEnvelope envelope, long sequence)
+    {
+        update.Transaction = transaction;
+        update.CommandText = "UPDATE DetectionEvents SET PayloadJson = $payload WHERE Sequence = $sequence;";
+        // Scenario storage owns references only. Components and images are
+        // hydrated from the original observations for API compatibility.
+        DetectionEventEnvelope payload = envelope;
+        if (envelope.RecordKind == "Scenario")
+        {
+            payload = JsonSerializer.Deserialize<DetectionEventEnvelope>(JsonSerializer.Serialize(envelope, ServiceJson.Options), ServiceJson.Options)!;
+            payload.Components.Clear();
+            payload.Artifacts.Clear();
+            foreach ((string kind, long detectionId) in envelope.DetectionIds)
+            {
+                using SqliteCommand reference = _connection.CreateCommand();
+                reference.Transaction = transaction;
+                reference.CommandText = "INSERT INTO ScenarioDetections(EventSequence, ComponentKind, DetectionSequence) SELECT $event, $kind, Sequence FROM DetectionEvents WHERE Sequence = $detection AND RecordKind = 'Detection';";
+                Add(reference, "$event", sequence);
+                Add(reference, "$kind", kind);
+                Add(reference, "$detection", detectionId);
+                if (reference.ExecuteNonQuery() != 1)
+                    throw new InvalidDataException("Scenario observation reference is unavailable.");
+            }
+        }
+        Add(update, "$payload", JsonSerializer.Serialize(payload, ServiceJson.Options));
+        Add(update, "$sequence", sequence);
+        update.ExecuteNonQuery();
+    }
+
+    private void WriteEventHistory(
+        SqliteTransaction transaction, DetectionEventEnvelope envelope, long sequence, string? historyKey)
+    {
+        if (!string.IsNullOrWhiteSpace(historyKey))
+        {
+            using SqliteCommand detectionHistory = _connection.CreateCommand();
+            detectionHistory.Transaction = transaction;
+            detectionHistory.CommandText = "INSERT INTO DetectionHistory(EventSequence, HistoryKey, OccurredAtUtc) VALUES ($sequence, $key, $occurred);";
+            Add(detectionHistory, "$sequence", sequence);
+            Add(detectionHistory, "$key", historyKey);
+            Add(detectionHistory, "$occurred", envelope.OccurredAtUtc.ToUniversalTime().ToString("O"));
+            detectionHistory.ExecuteNonQuery();
+        }
+
+        if (envelope.Trigger["matchingTriggerKeys"] is JsonObject triggerKeys)
+        {
+            foreach ((string triggerId, JsonNode? keyNode) in triggerKeys)
+            {
+                if (keyNode?.GetValue<string>() is not string triggerKey) continue;
+                using SqliteCommand history = _connection.CreateCommand();
+                history.Transaction = transaction;
+                history.CommandText = "INSERT INTO TriggerHistory(EventSequence, TriggerId, TriggerKey, OccurredAtUtc) VALUES ($sequence, $triggerId, $triggerKey, $occurred);";
+                Add(history, "$sequence", sequence);
+                Add(history, "$triggerId", triggerId);
+                Add(history, "$triggerKey", ScenarioEngine.NormalizeTriggerKey(triggerKey));
+                Add(history, "$occurred", envelope.OccurredAtUtc.ToUniversalTime().ToString("O"));
+                history.ExecuteNonQuery();
+            }
+        }
+    }
+
+    private void WriteScenarioCompletion(
+        SqliteTransaction transaction, DetectionEventEnvelope envelope, long sequence, IReadOnlyList<InvocationDefinition>? invocations)
+    {
+        if (envelope.RecordKind == "Scenario")
+        {
+            using SqliteCommand completion = _connection.CreateCommand();
+            completion.Transaction = transaction;
+            completion.CommandText = "INSERT INTO ScenarioCompletions(CompletionKey, EventSequence) VALUES ($key, $sequence);";
+            Add(completion, "$key", ScenarioEngine.CompletionKey(envelope));
+            Add(completion, "$sequence", sequence);
+            completion.ExecuteNonQuery();
+        }
+        if (invocations is not null && envelope.RecordKind == "Scenario")
+        {
+            foreach (InvocationDefinition invocation in invocations.Where(item => item.Enabled))
+            {
+                using SqliteCommand job = _connection.CreateCommand();
+                job.Transaction = transaction;
+                job.CommandText = "INSERT OR IGNORE INTO InvocationJobs(EventSequence, EventId, InvocationId, Status, AttemptCount, CreatedAtUtc) VALUES ($sequence, $eventId, $invocationId, 'Pending', 0, $created);";
+                Add(job, "$sequence", sequence);
+                Add(job, "$eventId", envelope.EventId);
+                Add(job, "$invocationId", invocation.Id);
+                Add(job, "$created", DateTime.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+                job.ExecuteNonQuery();
+            }
         }
     }
 
@@ -822,6 +846,20 @@ public sealed partial class EventStore : IDisposable
     private void EnsureSchema()
     {
         using SqliteCommand command = _connection.CreateCommand();
+        CreateEventTables(command);
+        using SqliteCommand columns = _connection.CreateCommand();
+        EnsureEventColumns(columns);
+
+        using var schema = _connection.CreateCommand();
+        CreateScenarioTables(schema);
+        using var sightingColumns = _connection.CreateCommand();
+        EnsureSightingSessionColumn(sightingColumns);
+
+        MigrateTriggerCooldownKeys();
+    }
+
+    private static void CreateEventTables(SqliteCommand command)
+    {
         command.CommandText = """
             CREATE TABLE IF NOT EXISTS DetectionEvents(
                 Sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -890,11 +928,17 @@ public sealed partial class EventStore : IDisposable
             CREATE INDEX IF NOT EXISTS IX_InvocationLogs_JobId ON InvocationLogs(JobId);
             """;
         command.ExecuteNonQuery();
-        using SqliteCommand columns = _connection.CreateCommand();
+    }
+
+    private void EnsureEventColumns(SqliteCommand columns)
+    {
         columns.CommandText = "PRAGMA table_info(DetectionEvents);";
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        using (var reader = columns.ExecuteReader()) while (reader.Read())
+        using (var reader = columns.ExecuteReader())
+        {
+            while (reader.Read())
                 names.Add(reader.GetString(1));
+        }
         foreach (string column in new[] { "RecordKind", "CameraId" })
         {
             if (names.Contains(column)) continue;
@@ -902,7 +946,10 @@ public sealed partial class EventStore : IDisposable
             alter.CommandText = $"ALTER TABLE DetectionEvents ADD COLUMN {column} TEXT NOT NULL DEFAULT '{(column == "RecordKind" ? "Legacy" : "")}';";
             alter.ExecuteNonQuery();
         }
-        using var schema = _connection.CreateCommand();
+    }
+
+    private static void CreateScenarioTables(SqliteCommand schema)
+    {
         schema.CommandText = """
             CREATE INDEX IF NOT EXISTS IX_DetectionEvents_Observations ON DetectionEvents(RecordKind, CameraId, OccurredAtUtc);
             CREATE INDEX IF NOT EXISTS IX_DetectionEvents_KindSequence ON DetectionEvents(RecordKind, Sequence);
@@ -933,18 +980,23 @@ public sealed partial class EventStore : IDisposable
             CREATE INDEX IF NOT EXISTS IX_RecordSightings_Recent ON RecordSightings(CameraId, LastSeenAtUtc);
             """;
         schema.ExecuteNonQuery();
-        using var sightingColumns = _connection.CreateCommand();
+    }
+
+    private void EnsureSightingSessionColumn(SqliteCommand sightingColumns)
+    {
         sightingColumns.CommandText = "PRAGMA table_info(RecordSightings);";
         bool hasSession = false;
-        using (var reader = sightingColumns.ExecuteReader()) while (reader.Read())
+        using (var reader = sightingColumns.ExecuteReader())
+        {
+            while (reader.Read())
                 hasSession |= reader.GetString(1) == "LastSessionId";
+        }
         if (!hasSession)
         {
             using var alter = _connection.CreateCommand();
             alter.CommandText = "ALTER TABLE RecordSightings ADD COLUMN LastSessionId TEXT NOT NULL DEFAULT '';";
             alter.ExecuteNonQuery();
         }
-        MigrateTriggerCooldownKeys();
     }
 
     private void MigrateTriggerCooldownKeys()

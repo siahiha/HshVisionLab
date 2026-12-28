@@ -85,6 +85,20 @@ static class HistoryFilterChecks
             rows = await Read("scenarioId=missing&limit=1");
             check(rows.Length == 0, "Unknown scenario IDs must never fall back to unfiltered history");
 
+            rows = await Read("recordKind=Detection&afterSequence=0&scenario=PlateOnly&limit=2");
+            check(rows.Select(item => item.EventId).SequenceEqual([plate1.EventId, plate2.EventId]),
+                "Filtered replay should stop at the limit in ascending sequence order");
+            string profiles = Uri.EscapeDataString("""[{"mode":"Plate","includeFace":false}]""");
+            rows = await Read($"recordKind=Scenario&clientProfiles={profiles}&clientMode=Palm&limit=2");
+            check(rows.Select(item => item.EventId).SequenceEqual([repeated.EventId, other.EventId]) &&
+                  rows.All(item => item.Components.ContainsKey("plate") && !item.Components.ContainsKey("face")),
+                "Profiles should override legacy mode and project the latest scenarios in descending order");
+            rows = await Read($"recordKind=Scenario&clientProfiles=%5Bbroken&clientMode=Plate&afterSequence={first.Sequence}&limit=1");
+            check(rows.Single().EventId == other.EventId && rows[0].Components.ContainsKey("face"),
+                "An invalid profile list should fall back to the legacy subscription during replay");
+            rows = await Read("recordKind=Scenario&clientProfiles=%5B%5D&clientMode=Palm");
+            check(rows.Length == 0, "Empty profiles should retain the legacy mode filter");
+
             using (var response = await client.DeleteAsync("/api/v1/events?recordKind=Scenario&scenarioId=entry-b&triggerId=trigger-a"))
             {
                 var result = await response.Content.ReadFromJsonAsync<JsonObject>();

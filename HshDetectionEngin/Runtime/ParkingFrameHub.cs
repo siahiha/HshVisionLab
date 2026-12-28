@@ -168,15 +168,7 @@ internal sealed class ParkingFrameHub(
         {
             while (!lifetime.IsCancellationRequested)
             {
-                bool watched;
-                bool monitored;
-                bool hasReads;
-                lock (_gate)
-                {
-                    watched = feed.Viewers != 0;
-                    monitored = feed.Monitored;
-                    hasReads = feed.Reads.Count != 0;
-                }
+                ReadDemand(feed, out bool watched, out bool monitored, out bool hasReads);
                 if (!watched && !monitored && !hasReads) break;
                 var started = Environment.TickCount64;
                 ParkingSourceFrame? frame = null;
@@ -227,13 +219,8 @@ internal sealed class ParkingFrameHub(
                 if (!watched && !monitored) continue;
                 if (frame is null && feed.Source.Kind == "snapshot")
                 {
-                    Task wait;
-                    lock (_gate)
-                    {
-                        if (feed.Viewers == 0 || feed.Reads.Count != 0) continue;
-                        feed.RetryWait = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                        wait = feed.RetryWait.Task;
-                    }
+                    Task? wait = BeginSnapshotRetry(feed);
+                    if (wait is null) continue;
                     try
                     {
                         await wait.WaitAsync(TimeSpan.FromMilliseconds(feed.ReconnectDelayMs), lifetime).ConfigureAwait(false);
@@ -251,18 +238,43 @@ internal sealed class ParkingFrameHub(
         finally
         {
             decoder?.Dispose();
-            lock (_gate)
+            FinishPump(feed);
+        }
+    }
+
+    private void ReadDemand(Feed feed, out bool watched, out bool monitored, out bool hasReads)
+    {
+        lock (_gate)
+        {
+            watched = feed.Viewers != 0;
+            monitored = feed.Monitored;
+            hasReads = feed.Reads.Count != 0;
+        }
+    }
+
+    private Task? BeginSnapshotRetry(Feed feed)
+    {
+        lock (_gate)
+        {
+            if (feed.Viewers == 0 || feed.Reads.Count != 0) return null;
+            feed.RetryWait = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            return feed.RetryWait.Task;
+        }
+    }
+
+    private void FinishPump(Feed feed)
+    {
+        lock (_gate)
+        {
+            // Demand may arrive while the final native read is unwinding.
+            if (!lifetime.IsCancellationRequested && (feed.Monitored || feed.Viewers > 0 || feed.Reads.Count > 0))
+                _ = Task.Run(() => PumpAsync(feed));
+            else
             {
-                // Demand may arrive while the final native read is unwinding.
-                if (!lifetime.IsCancellationRequested && (feed.Monitored || feed.Viewers > 0 || feed.Reads.Count > 0))
-                    _ = Task.Run(() => PumpAsync(feed));
-                else
-                {
-                    _feeds.Remove(feed.Source);
-                    foreach (var read in feed.Reads) read.TrySetResult(null);
-                    feed.Reads.Clear();
-                    feed.Changed.TrySetResult();
-                }
+                _feeds.Remove(feed.Source);
+                foreach (var read in feed.Reads) read.TrySetResult(null);
+                feed.Reads.Clear();
+                feed.Changed.TrySetResult();
             }
         }
     }

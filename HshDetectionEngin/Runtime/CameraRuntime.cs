@@ -640,25 +640,7 @@ public class CameraRuntime : IDisposable
                 if (Settings.MotionGateEnabled && now >= nextMotionTicks)
                 {
                     nextMotionTicks = now + motionIntervalTicks;
-                    bool motion = false;
-                    foreach (var r in motionRois)
-                    {
-                        if (r.Polygon.Length < 3 || r.Bounds.Width < 32 || r.Bounds.Height < 32)
-                            continue;
-                        if (!_motionDetectors.TryGetValue(r.Name, out var md))
-                        {
-                            md = new MotionDetector(320, 180, Settings.MotionThreshold, Settings.MotionChangedPercent);
-                            _motionDetectors[r.Name] = md;
-                        }
-                        motion |= md.HasMotion(frame, r.Bounds, ToLocalPolygon(r.Polygon, r.Bounds));
-                    }
-                    if (motion)
-                    {
-                        _motionActive = true;
-                        _motionActiveUntilTicks = now + Stopwatch.Frequency * Math.Max(100, Settings.MotionHoldMs) / 1000;
-                        nextDetectionTicks = 0;
-                    }
-                    else if (_motionActive && now > _motionActiveUntilTicks) { _motionActive = false; }
+                    UpdateMotionState(frame, motionRois, now, ref nextDetectionTicks);
                 }
                 else if (!Settings.MotionGateEnabled) _motionActive = true;
 
@@ -704,16 +686,7 @@ public class CameraRuntime : IDisposable
                         {
                             _lastAnalysisDetections = execution.Detections.ToArray();
                         }
-                        if (completedInline.Length > 0)
-                        {
-                            PipelineResultsReady?.Invoke(this, completedInline);
-                            FrameResultsReady?.Invoke(this, completedInline, rawFrame, stamp.ReceivedAtUtc, stamp.Sequence);
-                            if (capturedStamp is not null)
-                                PublishRejectedPlateResults(completedInline, rawFrame, capturedStamp.ReceivedAtUtc, capturedStamp.Sequence);
-                        }
-                        Interlocked.Increment(ref _processed);
-                        _fps = _processed / Math.Max(0.001, _stats.Elapsed.TotalSeconds);
-                        StatsChanged?.Invoke(this);
+                        NotifyFrameResults(completedInline, rawFrame, stamp, capturedStamp);
                     }
                 }
 
@@ -723,6 +696,44 @@ public class CameraRuntime : IDisposable
             plateReads.Flush(Environment.TickCount64, PublishDeferredPlate);
         }
         plateReads.Flush(long.MaxValue, PublishDeferredPlate);
+    }
+
+    private void UpdateMotionState(Mat frame, List<RuntimeRoi> motionRois, long now, ref long nextDetectionTicks)
+    {
+        bool motion = false;
+        foreach (var r in motionRois)
+        {
+            if (r.Polygon.Length < 3 || r.Bounds.Width < 32 || r.Bounds.Height < 32)
+                continue;
+            if (!_motionDetectors.TryGetValue(r.Name, out var md))
+            {
+                md = new MotionDetector(320, 180, Settings.MotionThreshold, Settings.MotionChangedPercent);
+                _motionDetectors[r.Name] = md;
+            }
+            motion |= md.HasMotion(frame, r.Bounds, ToLocalPolygon(r.Polygon, r.Bounds));
+        }
+        if (motion)
+        {
+            _motionActive = true;
+            _motionActiveUntilTicks = now + Stopwatch.Frequency * Math.Max(100, Settings.MotionHoldMs) / 1000;
+            nextDetectionTicks = 0;
+        }
+        else if (_motionActive && now > _motionActiveUntilTicks) { _motionActive = false; }
+    }
+
+    private void NotifyFrameResults(
+        AnalysisDetection[] completedInline, Mat rawFrame, FrameStamp stamp, FrameStamp? capturedStamp)
+    {
+        if (completedInline.Length > 0)
+        {
+            PipelineResultsReady?.Invoke(this, completedInline);
+            FrameResultsReady?.Invoke(this, completedInline, rawFrame, stamp.ReceivedAtUtc, stamp.Sequence);
+            if (capturedStamp is not null)
+                PublishRejectedPlateResults(completedInline, rawFrame, capturedStamp.ReceivedAtUtc, capturedStamp.Sequence);
+        }
+        Interlocked.Increment(ref _processed);
+        _fps = _processed / Math.Max(0.001, _stats.Elapsed.TotalSeconds);
+        StatsChanged?.Invoke(this);
     }
 
     private void PublishDeferredPlate(AnalysisDetection detection, Mat frame, DateTime observedAt, long sequence)
