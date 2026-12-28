@@ -34,7 +34,7 @@ public sealed class FacePipeline : IProcessingPipeline
     private readonly string? _recognitionInputName;
     private readonly string[] _recognitionOutputNames = [];
 
-    private readonly FaceDatabase? _database;
+    private readonly IFaceIdentityStore? _database;
     private readonly float _recognitionThreshold;
     private readonly List<Track> _tracks = [];
     private int _nextTrackId = 1;
@@ -70,6 +70,18 @@ public sealed class FacePipeline : IProcessingPipeline
         FaceDatabase? database = null,
         float recognitionThreshold = 0.40f,
         LicenseValidationResult? license = null)
+        : this(modelPath, confidence, options, recognitionModelPath, (IFaceIdentityStore?)database, recognitionThreshold, license)
+    {
+    }
+
+    internal FacePipeline(
+        string modelPath,
+        float confidence,
+        FacePipelineOptions? options,
+        string? recognitionModelPath,
+        IFaceIdentityStore? database,
+        float recognitionThreshold,
+        LicenseValidationResult? license)
     {
         LicenseValidator.Require(license, LicensedFeature.Face);
         _options = options ?? new FacePipelineOptions { ConfidenceThreshold = confidence };

@@ -65,6 +65,8 @@ public class CameraRuntime : IDisposable
     private readonly object _overlayGate = new();
     private readonly Dictionary<AnalysisKind, PlateOverlayInfo> _plateOverlay = new();
     private readonly Dictionary<AnalysisKind, AnalysisOverlayInfo> _analysisOverlay = new();
+    private readonly ICameraHistoryArchive? _historyArchive;
+    private ICameraHistoryArchive HistoryArchive => _historyArchive ?? CameraHistoryArchive.Instance;
     private readonly ProcessingHistoryCooldown _historyCooldown = new();
     private readonly object _historyGate = new();
     private readonly List<HistoryItem> _history = [];
@@ -115,8 +117,8 @@ public class CameraRuntime : IDisposable
                 return _analysisHistory.ToArray();
         }
     }
-    public IReadOnlyList<HistoryItem> ArchivedHistory => CameraHistoryArchive.LoadPlate(Settings.Id);
-    public IReadOnlyList<AnalysisHistoryItem> ArchivedAnalysisHistory => CameraHistoryArchive.LoadAnalysis(Settings.Id);
+    public IReadOnlyList<HistoryItem> ArchivedHistory => HistoryArchive.LoadPlate(Settings.Id);
+    public IReadOnlyList<AnalysisHistoryItem> ArchivedAnalysisHistory => HistoryArchive.LoadAnalysis(Settings.Id);
 
     public void ClearDetectionHistory(DateTime? fromUtc = null, DateTime? toUtc = null)
     {
@@ -141,7 +143,7 @@ public class CameraRuntime : IDisposable
 
         _historyCooldown.Clear(from, to);
 
-        CameraHistoryArchive.Remove(Settings.Id, from, to);
+        HistoryArchive.Remove(Settings.Id, from, to);
     }
 
     private static bool IsInRange(DateTime timestamp, DateTime? fromUtc, DateTime? toUtc)
@@ -275,9 +277,21 @@ public class CameraRuntime : IDisposable
         ProcessingRegistry? processingRegistry = null,
         LicenseValidationResult? license = null,
         bool enableTrackingCompletion = false)
+        : this(settings, frameSource, processingRegistry, license, enableTrackingCompletion, historyArchive: null)
+    {
+    }
+
+    internal CameraRuntime(
+        CameraSettings settings,
+        IFrameSource? frameSource,
+        ProcessingRegistry? processingRegistry,
+        LicenseValidationResult? license,
+        bool enableTrackingCompletion,
+        ICameraHistoryArchive? historyArchive)
     {
         Settings = settings;
         _enableTrackingCompletion = enableTrackingCompletion;
+        _historyArchive = historyArchive;
         License = license ?? LicenseValidator.Load(Path.Combine(AppContext.BaseDirectory, "license.hshlic"));
         FrameSource = frameSource ?? new FrameSource();
         _pipelineCoordinator = new CameraPipelineCoordinator(
@@ -1074,7 +1088,7 @@ public class CameraRuntime : IDisposable
                 while (_history.Count > 15)
                 {
                     HistoryItem evicted = _history[^1];
-                    if (!CameraHistoryArchive.TryAppendPlate(Settings.Id, evicted)) break;
+                    if (!HistoryArchive.TryAppendPlate(Settings.Id, evicted)) break;
                     _history.RemoveAt(_history.Count - 1);
                     evicted.Crop.Dispose();
                 }
@@ -1357,7 +1371,7 @@ public class CameraRuntime : IDisposable
                 while (_analysisHistory.Count > 15)
                 {
                     AnalysisHistoryItem evicted = _analysisHistory[^1];
-                    if (!CameraHistoryArchive.TryAppendAnalysis(Settings.Id, evicted)) break;
+                    if (!HistoryArchive.TryAppendAnalysis(Settings.Id, evicted)) break;
                     _analysisHistory.RemoveAt(_analysisHistory.Count - 1);
                     evicted.Crop.Dispose();
                 }

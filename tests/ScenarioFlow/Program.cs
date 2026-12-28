@@ -85,6 +85,7 @@ if (args.Contains("--parking-discovery"))
 }
 if (args.Contains("--supplementary-ocr"))
 {
+    PlatePipelineDependencyChecks.Run(Check);
     PartialPlateDecoderChecks.Run(Check);
     SupplementaryInlineChecks.Run(Check);
     SupplementaryQueueChecks.Run(Check);
@@ -277,6 +278,7 @@ using (var migrated = new EventStore(legacyPaths))
     Check(migrated.Append(Observation("plate")).Sequence == 2, "Migration must preserve ID sequence");
 }
 CameraProcessingDefaultsChecks.Run(Check);
+CameraHistoryDependencyChecks.Run(Check);
 DetectionComponentChecks.Run(Check);
 SupplementaryInlineChecks.Run(Check);
 SupplementaryQueueChecks.Run(Check);

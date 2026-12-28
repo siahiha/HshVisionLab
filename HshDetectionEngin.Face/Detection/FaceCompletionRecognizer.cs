@@ -8,12 +8,17 @@ namespace HshDetectionEngin.Face;
 internal sealed class FaceCompletionRecognizer : IRecognitionProcessor
 {
     private readonly InferenceSession _session;
-    private readonly FaceDatabase _database;
+    private readonly IFaceIdentityStore _database;
     private readonly RecognitionDefinition _definition;
 
     private sealed record PendingIdentity(float[] Embedding, byte[] Jpeg);
 
     public FaceCompletionRecognizer(RecognitionDefinition definition, FaceDatabase database)
+        : this(definition, (IFaceIdentityStore)database)
+    {
+    }
+
+    internal FaceCompletionRecognizer(RecognitionDefinition definition, IFaceIdentityStore database)
     {
         _definition = definition;
         _database = database;

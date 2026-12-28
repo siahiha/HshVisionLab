@@ -1,10 +1,6 @@
-using System.Data;
-using System.Data.Common;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Microsoft.Data.SqlClient;
-using Microsoft.Data.Sqlite;
 
 namespace HshDetectionService;
 
@@ -14,9 +10,11 @@ namespace HshDetectionService;
 /// </summary>
 public sealed class InvocationDeliveryService : BackgroundService
 {
-    private readonly EventStore _events;
-    private readonly ServiceSettingsStore _settings;
-    private readonly ArtifactStore _artifacts;
+    private readonly IInvocationJobStore _events;
+    private readonly IServiceSettingsReader _settings;
+    private readonly IArtifactPathResolver _artifacts;
+    private readonly ISqlInvocationExecutor _sqlExecutor;
+    private readonly Func<InvocationDefinition, DetectionEventEnvelope, Dictionary<string, object?>> _resolveSqlParameters;
     private readonly IHttpClientFactory _httpClients;
     private readonly ILogger<InvocationDeliveryService> _logger;
 
@@ -26,12 +24,25 @@ public sealed class InvocationDeliveryService : BackgroundService
         ArtifactStore artifacts,
         IHttpClientFactory httpClients,
         ILogger<InvocationDeliveryService> logger)
+        : this(events, settings, artifacts, httpClients, logger, new SqlInvocationExecutor())
+    {
+    }
+
+    internal InvocationDeliveryService(
+        IInvocationJobStore events,
+        IServiceSettingsReader settings,
+        IArtifactPathResolver artifacts,
+        IHttpClientFactory httpClients,
+        ILogger<InvocationDeliveryService> logger,
+        ISqlInvocationExecutor sqlExecutor)
     {
         _events = events;
         _settings = settings;
         _artifacts = artifacts;
         _httpClients = httpClients;
         _logger = logger;
+        _sqlExecutor = sqlExecutor;
+        _resolveSqlParameters = ResolveSqlParameters;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -166,7 +177,7 @@ public sealed class InvocationDeliveryService : BackgroundService
         try
         {
             return definition.Type.Equals("Sql", StringComparison.OrdinalIgnoreCase)
-                ? await ExecuteSqlAsync(definition, envelope, cancellationToken)
+                ? await _sqlExecutor.ExecuteSqlAsync(definition, envelope, _resolveSqlParameters, cancellationToken)
                 : await ExecuteWebAsync(definition, envelope, cancellationToken);
         }
         catch (Exception ex)
@@ -251,30 +262,10 @@ public sealed class InvocationDeliveryService : BackgroundService
         return new(response.IsSuccessStatusCode, (int)response.StatusCode, responseBody, response.IsSuccessStatusCode ? null : $"HTTP {(int)response.StatusCode} {response.ReasonPhrase}", payload);
     }
 
-    private async Task<InvocationExecutionResult> ExecuteSqlAsync(InvocationDefinition definition, DetectionEventEnvelope envelope, CancellationToken cancellationToken)
+    private Dictionary<string, object?> ResolveSqlParameters(InvocationDefinition definition, DetectionEventEnvelope envelope)
     {
-        if (string.IsNullOrWhiteSpace(definition.Sql.ConnectionString))
-            return new(false, null, null, "SQL connection string is empty.", null);
-        if (string.IsNullOrWhiteSpace(definition.Sql.CommandText))
-            return new(false, null, null, "SQL command text is empty.", null);
-        await using DbConnection connection = definition.Sql.Provider.Equals("SqlServer", StringComparison.OrdinalIgnoreCase)
-            ? new SqlConnection(definition.Sql.ConnectionString)
-            : new SqliteConnection(definition.Sql.ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-        await using DbCommand command = connection.CreateCommand();
-        command.CommandText = definition.Sql.CommandText;
-        command.CommandType = definition.Sql.CommandType.Equals("StoredProcedure", StringComparison.OrdinalIgnoreCase) ? CommandType.StoredProcedure : CommandType.Text;
         List<ResolvedMapping> mappings = ResolveMappings(definition, envelope);
-        Dictionary<string, object?> values = mappings.ToDictionary(item => item.Target, item => item.Value, StringComparer.OrdinalIgnoreCase);
-        foreach ((string key, object? value) in values)
-        {
-            DbParameter parameter = command.CreateParameter();
-            parameter.ParameterName = key.StartsWith('@') ? key : "@" + key;
-            parameter.Value = value ?? DBNull.Value;
-            command.Parameters.Add(parameter);
-        }
-        int affected = await command.ExecuteNonQueryAsync(cancellationToken);
-        return new(true, null, $"Rows affected: {affected}", null, JsonSerializer.Serialize(values, ServiceJson.Options));
+        return mappings.ToDictionary(item => item.Target, item => item.Value, StringComparer.OrdinalIgnoreCase);
     }
 
     private List<ResolvedMapping> ResolveMappings(InvocationDefinition definition, DetectionEventEnvelope envelope)
@@ -446,6 +437,4 @@ public sealed class InvocationDeliveryService : BackgroundService
     private enum ImagePayloadMode { None, Binary, DataUri }
 
     private sealed record ResolvedMapping(string Target, object? Value, byte[]? BinaryBytes, string ContentType);
-
-    private sealed record InvocationExecutionResult(bool Success, int? ResponseStatusCode, string? ResponseBody, string? Error, string? RequestPayload);
 }

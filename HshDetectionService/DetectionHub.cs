@@ -12,11 +12,16 @@ public sealed class DetectionHub : Hub
     private static readonly SemaphoreSlim ReplayGate = new(1, 1);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, ClientSubscription> Subscriptions = new(StringComparer.Ordinal);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Concurrent.ConcurrentDictionary<string, DateTime>> LastDelivered = new(StringComparer.Ordinal);
-    private readonly EventStore _events;
-    private readonly ServiceSettingsStore _settings;
+    private readonly IEventReplayReader _events;
+    private readonly IServiceSettingsReader _settings;
     private static readonly ConcurrentDictionary<string, bool> HistoryConnections = new(StringComparer.Ordinal);
 
     public DetectionHub(EventStore events, ServiceSettingsStore settings)
+        : this((IEventReplayReader)events, settings)
+    {
+    }
+
+    internal DetectionHub(IEventReplayReader events, IServiceSettingsReader settings)
     {
         _events = events;
         _settings = settings;

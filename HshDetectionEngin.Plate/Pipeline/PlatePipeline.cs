@@ -22,7 +22,7 @@ internal sealed class PlatePipeline : IProcessingPipeline
     private readonly PlateProcessingOptions _options;
     private readonly int _maxFps;
     private readonly bool _trackOnly;
-    private readonly YoloDetector _plateDetector;
+    private readonly IPlateDetector _plateDetector;
     private readonly IPlateTextRecognizer? _ocr;
     private PlateTracker _tracker = new();
     private readonly Dictionary<int, CachedOcr> _ocrCache = [];
@@ -35,49 +35,24 @@ internal sealed class PlatePipeline : IProcessingPipeline
     public double LastInferenceMs => _plateDetector.LastInferenceMs + _lastOcrInferenceMs;
 
     public PlatePipeline(PlateProcessingOptions options, int maxFps, int threads, bool trackOnly = false)
+        : this(options, maxFps, threads, trackOnly, PlatePipelineModelFactory.CreateDetector, PlatePipelineModelFactory.CreateRecognizer)
+    {
+    }
+
+    internal PlatePipeline(
+        PlateProcessingOptions options,
+        int maxFps,
+        int threads,
+        bool trackOnly,
+        Func<PlateProcessingOptions, int, IPlateDetector> createDetector,
+        Func<PlateProcessingOptions, int, IPlateTextRecognizer> createRecognizer)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _maxFps = maxFps;
         _trackOnly = trackOnly;
-        string platePath = PlateModelPaths.Find(options.ModelFile)
-            ?? throw new FileNotFoundException($"Plate model was not found: {options.ModelFile}");
-        string? temporaryModel = null;
-        try
-        {
-            if (!platePath.EndsWith(".hshmodel", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Plate models must be protected .hshmodel packages.");
-            temporaryModel = SecureModelLoader.Materialize(platePath);
-            _plateDetector = new YoloDetector(new YoloOptions
-            {
-                ModelPath = temporaryModel,
-                InputWidth = options.InputSize,
-                InputHeight = options.InputSize,
-                ConfThreshold = options.Confidence,
-                NmsIoUThreshold = options.NmsIoU,
-                IntraOpThreads = threads,
-                AutoOptimizeModel = false
-            });
-        }
-        finally
-        {
-            if (temporaryModel is not null) TryDelete(temporaryModel);
-        }
-
+        _plateDetector = createDetector(options, threads);
         if (trackOnly || !options.CharacterRecognitionEnabled) return;
-        string ocrPath = PlateModelPaths.Find(options.CharacterModelFile)
-            ?? throw new FileNotFoundException($"Plate recognition model was not found: {options.CharacterModelFile}");
-        if (!ocrPath.EndsWith(".hshmodel", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Plate recognition models must be protected .hshmodel packages.");
-        string ocrRuntimePath = SecureModelLoader.Materialize(ocrPath);
-        try
-        {
-            _ocr = PlateOcrRecognizerFactory.Create(ocrRuntimePath, ocrPath, threads, options.CharacterConfidence,
-                retainWeakEvidence: options.SupplementaryOcr);
-        }
-        finally
-        {
-            TryDelete(ocrRuntimePath);
-        }
+        _ocr = createRecognizer(options, threads);
     }
 
     public PipelineResult Process(ProcessingContext context)
@@ -489,11 +464,6 @@ internal sealed class PlatePipeline : IProcessingPipeline
         float width = Math.Max(0, x2 - x1), height = Math.Max(0, y2 - y1), intersection = width * height;
         float union = a.Width * a.Height + b.Width * b.Height - intersection;
         return union <= 0 ? 0 : intersection / union;
-    }
-
-    private static void TryDelete(string path)
-    {
-        try { File.Delete(path); } catch { }
     }
 
     public void Dispose()

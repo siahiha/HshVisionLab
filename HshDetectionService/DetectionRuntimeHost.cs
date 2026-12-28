@@ -13,7 +13,6 @@ using HshDetectionEngin.Face;
 using HshDetectionEngin.Identity;
 using HshDetectionEngin.Licensing;
 using HshDetectionEngin.Palm;
-using HshDetectionEngin.Plate;
 using Microsoft.AspNetCore.SignalR;
 
 namespace HshDetectionService;
@@ -30,7 +29,8 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
     // separate from the short dictionary lock used by preview callbacks.
     private readonly object _cameraControlGate = new();
     private readonly ServicePaths _paths;
-    private readonly ServiceSettingsStore _settingsStore;
+    private readonly IRuntimeSettingsReader _settingsStore;
+    private readonly ScenarioRecorder _scenarioRecorder;
     private readonly EventStore _eventStore;
     private readonly ArtifactStore _artifactStore;
     private readonly ILogger<DetectionRuntimeHost> _logger;
@@ -41,12 +41,7 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
     private Channel<DetectionWork> _eventQueue = CreateEventQueue(8);
     private readonly CancellationTokenSource _shutdown = new();
     private Task? _eventWorker;
-    private FaceDatabase? _faceDatabase;
-    private IdentityDatabase? _identityDatabase;
-    private FaceModule? _faceModule;
-    private PalmDatabase? _palmDatabase;
-    private PalmModule? _palmModule;
-    private ProcessingRegistry? _registry;
+    private readonly RecognitionModules _modules = new();
     private LicenseValidationResult? _license;
     private AppSettings _settings = new();
     private bool _started;
@@ -64,6 +59,7 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
         _paths = paths;
         _settingsStore = settingsStore;
         _eventStore = eventStore;
+        _scenarioRecorder = new ScenarioRecorder(eventStore, RecordDuration);
         _artifactStore = artifactStore;
         _hub = hub;
         _webrtc = webrtc;
@@ -75,13 +71,13 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
     public ServicePaths Paths => _paths;
     public EventStore Events => _eventStore;
     public ArtifactStore Artifacts => _artifactStore;
-    public FaceDatabase FaceDatabase => _faceDatabase ?? throw new InvalidOperationException("Identity database is not ready.");
-    public IdentityDatabase IdentityDatabase => _identityDatabase ?? throw new InvalidOperationException("Identity database is not ready.");
-    public FaceModule FaceModule => _faceModule ?? throw new InvalidOperationException("Face module is not ready.");
-    public PalmDatabase PalmDatabase => _palmDatabase ?? throw new InvalidOperationException("Identity database is not ready.");
-    public PalmModule PalmModule => _palmModule ?? throw new InvalidOperationException("Palm module is not ready.");
+    public FaceDatabase FaceDatabase => _modules.FaceDatabase;
+    public IdentityDatabase IdentityDatabase => _modules.IdentityDatabase;
+    public FaceModule FaceModule => _modules.FaceModule;
+    public PalmDatabase PalmDatabase => _modules.PalmDatabase;
+    public PalmModule PalmModule => _modules.PalmModule;
     public LicenseValidationResult License => _license ?? throw new InvalidOperationException("License is not ready.");
-    public ProcessingRegistry ProcessingModules => _registry ?? throw new InvalidOperationException("Processing registry is not ready.");
+    public ProcessingRegistry ProcessingModules => _modules.ProcessingModules;
     public bool IsReady { get; private set; }
     public string? ReadinessError { get; private set; }
     public long DroppedEventCount => Interlocked.Read(ref _droppedEventCount);
@@ -101,15 +97,7 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
                 _servicePreviewFps = Math.Clamp(service.Runtime?.PreviewFps ?? 15, 1, 15);
                 _eventQueue = CreateEventQueue(service.Runtime?.MaxEventQueueLength ?? 8);
                 _license = LicenseValidator.Load(_paths.LicensePath);
-                _identityDatabase = IdentityDatabase.Load(_paths.IdentityDatabasePath, _paths.FaceDatabasePath, _paths.PalmDatabasePath);
-                _faceDatabase = FaceDatabase.FromStore(_identityDatabase);
-                _faceModule = new FaceModule(_faceDatabase, _license);
-                _palmDatabase = PalmDatabase.FromStore(_identityDatabase);
-                _palmModule = new PalmModule(_palmDatabase, _license);
-                _registry = new ProcessingRegistry();
-                _registry.Register(PlateModule.CreateRegistration(_license));
-                _registry.Register(_faceModule.CreateRegistration());
-                _registry.Register(_palmModule.CreateRegistration());
+                _modules.Initialize(_paths, _license);
 
                 _eventWorker = Task.Run(() => ProcessEventQueueAsync(_shutdown.Token), CancellationToken.None);
                 _previewDemandTimer.Change(500, 500);
@@ -169,7 +157,7 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
             // The drained worker still owns accepted frames and writes to the store.
             await _eventWorker;
         }
-        _identityDatabase?.Dispose();
+        _modules.Dispose();
         _eventStore.Dispose();
         _previewDemandTimer.Dispose();
         try { await MediaMtxRuntime.Shared.StopAsync().WaitAsync(TimeSpan.FromSeconds(5), cancellationToken); } catch { }
@@ -653,50 +641,16 @@ public sealed partial class DetectionRuntimeHost : IAsyncDisposable
         }
 
         if (observations.Count == 0) return;
-        int window = service.HistorySubscription.Profiles.Count == 0 ? 0 :
-            service.HistorySubscription.Profiles.Max(profile => Math.Clamp(profile.WindowMs, 0, 10_000));
-        IReadOnlyList<DetectionEventEnvelope> recent = service.HistorySubscription.Profiles.Count == 0 ? [] :
-            _eventStore.ReadObservations(work.CameraId, work.Timestamp.AddMilliseconds(-window));
+        var recent = _scenarioRecorder.ReadRecent(service, work.CameraId, work.Timestamp);
         foreach (ClientSubscriptionProfile profile in service.HistorySubscription.Profiles)
+        {
             foreach (DetectionEventEnvelope anchor in observations)
             {
-                DetectionEventEnvelope? scenario = ScenarioEngine.Complete(profile, anchor, recent, service.Association.RequireSameRoi);
-                if (scenario is null || _eventStore.HasCompletion(scenario)) continue;
-                string historyKey = ScenarioEngine.CooldownKey(scenario);
-                var previousScenario = profile.CooldownSeconds > 0 ?
-                    _eventStore.FindRecentHistoryRecord(historyKey, scenario.OccurredAtUtc.AddSeconds(-profile.CooldownSeconds)) : null;
-                if (previousScenario is not null)
-                {
-                    _eventStore.TouchSighting(previousScenario, scenario.OccurredAtUtc, DetectionRepeatPolicy.FrameNumber(anchor), scenario.Source["processingSessionId"]?.ToString());
-                    continue;
-                }
-                scenario.Source["notificationSuppressed"] = false;
-                var matchingKeys = new JsonObject();
-                var suppressedKeys = new JsonObject();
-                foreach (TriggerDefinition trigger in service.Triggers)
-                {
-                    if (!TriggerTestEvaluator.Evaluate(trigger, scenario).Matched) continue;
-                    string key = ScenarioEngine.TriggerKey(trigger, scenario);
-                    if (trigger.CooldownSeconds > 0 && _eventStore.HasRecentTriggerEvent(trigger.Id, key, scenario.OccurredAtUtc.AddSeconds(-trigger.CooldownSeconds)))
-                        suppressedKeys[trigger.Id] = key;
-                    else matchingKeys[trigger.Id] = key;
-                }
-                scenario.Trigger = new JsonObject
-                {
-                    ["matched"] = matchingKeys.Count > 0,
-                    ["cooldownApplied"] = suppressedKeys.Count > 0,
-                    ["matchingTriggerIds"] = new JsonArray(matchingKeys.Select(pair => JsonValue.Create(pair.Key)).ToArray()),
-                    ["suppressedTriggerIds"] = new JsonArray(suppressedKeys.Select(pair => JsonValue.Create(pair.Key)).ToArray()),
-                    ["matchingTriggerKeys"] = matchingKeys,
-                    ["suppressedTriggerKeys"] = suppressedKeys
-                };
-                long recordStart = Stopwatch.GetTimestamp();
-                DetectionEventEnvelope stored = _eventStore.Append(scenario, historyKey, service.Invocations, awaitArtifacts: true);
-                batch.Scenarios.Add(stored);
-                _eventStore.TouchSighting(stored, scenario.OccurredAtUtc, DetectionRepeatPolicy.FrameNumber(anchor), scenario.Source["processingSessionId"]?.ToString());
-                RecordDuration.Record(Stopwatch.GetElapsedTime(recordStart).TotalMilliseconds);
+                var stored = _scenarioRecorder.TryRecord(profile, anchor, recent, service, batch.Scenarios);
+                if (stored is null) continue;
                 await DeliverAsync(stored, EventAudience.History, service.Triggers, cancellationToken);
             }
+        }
     }
 
     private async Task CompleteArtifactsAsync(EventBatch batch, CancellationToken cancellationToken)

@@ -3,7 +3,7 @@ using HshDetectionEngin.Identity;
 namespace HshDetectionEngin.Palm;
 
 /// <summary>Compatibility adapter over the shared identity database.</summary>
-public sealed class PalmDatabase : IDisposable
+public sealed class PalmDatabase : IDisposable, IPalmIdentityStore
 {
     public const int MaxSamplesPerPerson = IdentityDatabase.MaxSamplesPerPerson;
     private readonly IdentityDatabase _store;

@@ -8,7 +8,7 @@ internal sealed record DeletedEvent(string EventId, DateTime OccurredAtUtc, stri
 
 public sealed record EventDeletionBatch(IReadOnlyList<string> EventIds, long LastSequence);
 
-public sealed partial class EventStore : IDisposable
+public sealed partial class EventStore : IDisposable, IEventReplayReader, IScenarioHistory, IInvocationJobStore
 {
     private readonly object _gate = new();
     private readonly SqliteConnection _connection;

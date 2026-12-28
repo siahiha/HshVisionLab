@@ -5,7 +5,7 @@ using System.Security.Cryptography;
 
 namespace HshDetectionService;
 
-public sealed class ArtifactStore
+public sealed class ArtifactStore : IArtifactPathResolver
 {
     private readonly ServicePaths _paths;
     internal object RejectedPlateImageGate { get; } = new();

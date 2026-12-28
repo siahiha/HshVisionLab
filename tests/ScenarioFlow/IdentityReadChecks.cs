@@ -1,4 +1,6 @@
+using HshDetectionEngin.Face;
 using HshDetectionEngin.Identity;
+using HshDetectionEngin.Palm;
 
 internal static class IdentityReadChecks
 {
@@ -45,5 +47,33 @@ internal static class IdentityReadChecks
         check(reopened.IdentifyKnownPalm([0, 0], 0)?.Similarity == 0 &&
               reopened.IdentifyKnownPalm([1], 0)?.Similarity == 0,
             "Zero and mismatched vectors should have zero similarity");
+
+        using (var palms = PalmDatabase.FromStore(reopened))
+        {
+            using (var faceStore = FaceDatabase.FromStore(reopened))
+            {
+                var match = faceStore.IdentifyOrCreateUnknown(vector, .9f, .8f);
+                check(match.Id == person.Id && match.MatchedSampleId == face.Id && !match.IsUnknown,
+                    "Face recognition should reuse the shared person and face sample");
+            }
+
+            var handMatch = palms.IdentifyKnown(vector, .9f);
+            check(handMatch is { IsUnknown: false } && handMatch.Id == person.Id && handMatch.MatchedSampleId == palm.Id,
+                "Palm recognition should still find the same person after disposing the face adapter");
+        }
+        check(reopened.GetPeople().Select(item => item.Id).SequenceEqual(people.Select(item => item.Id)),
+            "Disposing both borrowed adapters should leave the shared store readable and its people unchanged");
+
+        check(RejectsMissingDatabase(() => new FaceModule(null!, null!)),
+            "Face module construction should validate the database before the license");
+        check(RejectsMissingDatabase(() => new PalmModule(null!, null!)),
+            "Palm module construction should validate the database before the license");
+    }
+
+    private static bool RejectsMissingDatabase(Action create)
+    {
+        try { create(); }
+        catch (ArgumentNullException ex) { return ex.ParamName == "database"; }
+        return false;
     }
 }

@@ -8,7 +8,7 @@ namespace HshDetectionEngin.Palm;
 /// </summary>
 public sealed class PalmModule
 {
-    private readonly PalmDatabase? _database;
+    private readonly IPalmIdentityStore? _database;
     private readonly LicenseValidationResult? _license;
 
     public const string Id = "palm";
@@ -16,6 +16,11 @@ public sealed class PalmModule
     public string ProtectedModelDirectory => Path.Combine("Models", "Palm");
 
     public PalmModule(PalmDatabase database, LicenseValidationResult license)
+        : this((IPalmIdentityStore)database, license)
+    {
+    }
+
+    internal PalmModule(IPalmIdentityStore database, LicenseValidationResult license)
     {
         _database = database ?? throw new ArgumentNullException(nameof(database));
         _license = license ?? throw new ArgumentNullException(nameof(license));

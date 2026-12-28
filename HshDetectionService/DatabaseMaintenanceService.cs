@@ -5,9 +5,10 @@ namespace HshDetectionService;
 public sealed class DatabaseMaintenanceService : BackgroundService
 {
     private readonly object _gate = new();
-    private readonly ServiceSettingsStore _settings;
+    private readonly IServiceSettingsReader _settings;
     private readonly ServicePaths _paths;
     private readonly ILogger<DatabaseMaintenanceService> _logger;
+    private readonly IDatabaseMaintenanceOperations _operations;
     private CancellationTokenSource? _runCancellation;
     private Task? _run;
     private bool _stopping;
@@ -17,10 +18,20 @@ public sealed class DatabaseMaintenanceService : BackgroundService
     private string StatePath => Path.Combine(_paths.DatabaseDirectory, "maintenance-state.json");
 
     public DatabaseMaintenanceService(ServicePaths paths, ServiceSettingsStore settings, ILogger<DatabaseMaintenanceService> logger)
+        : this(paths, settings, logger, new SqliteMaintenanceOperations())
+    {
+    }
+
+    internal DatabaseMaintenanceService(
+        ServicePaths paths,
+        IServiceSettingsReader settings,
+        ILogger<DatabaseMaintenanceService> logger,
+        IDatabaseMaintenanceOperations operations)
     {
         _paths = paths;
         _settings = settings;
         _logger = logger;
+        _operations = operations;
         try
         {
             if (File.Exists(StatePath))
@@ -101,7 +112,7 @@ public sealed class DatabaseMaintenanceService : BackgroundService
             {
                 token.ThrowIfCancellationRequested();
                 lock (_gate) _status = _status with { CurrentDatabase = file.Id };
-                var result = await SqliteDatabaseMaintenance.Shrink(file.Id, file.Path, settings, manual, Update, token);
+                var result = await _operations.Shrink(file.Id, file.Path, settings, manual, Update, token);
                 Update(result);
             }
             lock (_gate)
@@ -150,7 +161,7 @@ public sealed class DatabaseMaintenanceService : BackgroundService
                 if (!Status.IsRunning)
                 {
                     var files = new[] { ("events", _paths.EventDatabasePath), ("identity", _paths.IdentityDatabasePath) }
-                        .Select(file => SqliteDatabaseMaintenance.Inspect(file.Item1, file.Item2)).ToArray();
+                        .Select(file => _operations.Inspect(file.Item1, file.Item2)).ToArray();
                     lock (_gate)
                     {
                         if (!_status.IsRunning)

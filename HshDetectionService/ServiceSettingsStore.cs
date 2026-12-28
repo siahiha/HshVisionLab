@@ -3,7 +3,7 @@ using HshDetectionEngin;
 
 namespace HshDetectionService;
 
-public sealed class ServiceSettingsStore
+public sealed class ServiceSettingsStore : IRuntimeSettingsReader
 {
     private readonly object _gate = new();
     private readonly ServicePaths _paths;

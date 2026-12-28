@@ -4,7 +4,7 @@ namespace HshDetectionEngin.Face;
 
 public sealed class FaceModule
 {
-    private readonly FaceDatabase? _database;
+    private readonly IFaceIdentityStore? _database;
     private readonly LicenseValidationResult? _license;
 
     public const string Id = "face";
@@ -14,6 +14,11 @@ public sealed class FaceModule
     public FaceModule() { }
 
     public FaceModule(FaceDatabase database, LicenseValidationResult license)
+        : this((IFaceIdentityStore)database, license)
+    {
+    }
+
+    internal FaceModule(IFaceIdentityStore database, LicenseValidationResult license)
     {
         _database = database ?? throw new ArgumentNullException(nameof(database));
         _license = license ?? throw new ArgumentNullException(nameof(license));

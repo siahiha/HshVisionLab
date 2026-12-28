@@ -14,7 +14,7 @@ namespace HshDetectionEngin.Plate;
 /// YOLO ONNX detector (CPU / OnnxRuntime) optimized for continuous video.
 /// All preprocessing buffers are preallocated and reused => minimal GC pressure per frame.
 /// </summary>
-internal sealed class YoloDetector : IDisposable
+internal sealed class YoloDetector : IPlateDetector
 {
     private struct Candidate
     {

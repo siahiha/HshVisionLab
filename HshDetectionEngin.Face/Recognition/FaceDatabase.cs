@@ -3,7 +3,7 @@ using HshDetectionEngin.Identity;
 namespace HshDetectionEngin.Face;
 
 /// <summary>Compatibility adapter over the shared identity database.</summary>
-public sealed class FaceDatabase : IDisposable
+public sealed class FaceDatabase : IDisposable, IFaceIdentityStore
 {
     public const int MaxSamplesPerPerson = IdentityDatabase.MaxSamplesPerPerson;
     private readonly IdentityDatabase _store;

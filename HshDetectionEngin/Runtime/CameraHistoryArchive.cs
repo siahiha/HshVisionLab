@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace HshDetectionEngin;
 
-internal static class CameraHistoryArchive
+internal sealed class CameraHistoryArchive : ICameraHistoryArchive
 {
     private const int MaxEntriesPerCamera = 100;
     private static readonly object Gate = new();
@@ -14,6 +14,10 @@ internal static class CameraHistoryArchive
         PropertyNameCaseInsensitive = true
     };
     private static string FilePath => Path.Combine(AppContext.BaseDirectory, "history-archive.json");
+
+    internal static CameraHistoryArchive Instance { get; } = new();
+
+    private CameraHistoryArchive() { }
 
     private sealed class Entry
     {
@@ -37,7 +41,7 @@ internal static class CameraHistoryArchive
         public string CropBase64 { get; set; } = string.Empty;
     }
 
-    public static bool TryAppendPlate(string cameraId, CameraRuntime.HistoryItem item)
+    public bool TryAppendPlate(string cameraId, CameraRuntime.HistoryItem item)
     {
         return TryAppend(new Entry
         {
@@ -52,7 +56,7 @@ internal static class CameraHistoryArchive
         });
     }
 
-    public static bool TryAppendAnalysis(string cameraId, CameraRuntime.AnalysisHistoryItem item)
+    public bool TryAppendAnalysis(string cameraId, CameraRuntime.AnalysisHistoryItem item)
     {
         AnalysisDetection detection = item.Detection;
         string? identityId = detection.Metadata?.TryGetValue("IdentityId", out object? identityValue) == true
@@ -80,9 +84,9 @@ internal static class CameraHistoryArchive
         });
     }
 
-    public static bool TryAppendFace(string cameraId, CameraRuntime.AnalysisHistoryItem item) => TryAppendAnalysis(cameraId, item);
+    public bool TryAppendFace(string cameraId, CameraRuntime.AnalysisHistoryItem item) => TryAppendAnalysis(cameraId, item);
 
-    public static IReadOnlyList<CameraRuntime.HistoryItem> LoadPlate(string cameraId)
+    public IReadOnlyList<CameraRuntime.HistoryItem> LoadPlate(string cameraId)
     {
         lock (Gate)
         {
@@ -98,7 +102,7 @@ internal static class CameraHistoryArchive
         }
     }
 
-    public static IReadOnlyList<CameraRuntime.AnalysisHistoryItem> LoadAnalysis(string cameraId, AnalysisKind? kind = null)
+    public IReadOnlyList<CameraRuntime.AnalysisHistoryItem> LoadAnalysis(string cameraId, AnalysisKind? kind = null)
     {
         lock (Gate)
         {
@@ -136,11 +140,11 @@ internal static class CameraHistoryArchive
         }
     }
 
-    public static IReadOnlyList<CameraRuntime.AnalysisHistoryItem> LoadFace(string cameraId) => LoadAnalysis(cameraId, AnalysisKind.Face);
+    public IReadOnlyList<CameraRuntime.AnalysisHistoryItem> LoadFace(string cameraId) => LoadAnalysis(cameraId, AnalysisKind.Face);
 
-    public static IReadOnlyList<CameraRuntime.AnalysisHistoryItem> LoadPalm(string cameraId) => LoadAnalysis(cameraId, AnalysisKind.Palm);
+    public IReadOnlyList<CameraRuntime.AnalysisHistoryItem> LoadPalm(string cameraId) => LoadAnalysis(cameraId, AnalysisKind.Palm);
 
-    public static void Remove(string cameraId, DateTime? fromUtc, DateTime? toUtc)
+    public void Remove(string cameraId, DateTime? fromUtc, DateTime? toUtc)
     {
         lock (Gate)
         {

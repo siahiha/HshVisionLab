@@ -2,7 +2,7 @@ namespace HshDetectionService;
 
 // Only one worker may own the store's deletion queue. Polling/cancellation use a
 // separate short lock and remain responsive while SQLite commits a batch.
-public sealed class EventDeletionService(EventStore events, ArtifactStore artifacts) : IHostedService
+public sealed class EventDeletionService : IHostedService
 {
     private sealed class Operation(EventDeletionRequest request, string id, long? maximumSequence)
     {
@@ -12,10 +12,23 @@ public sealed class EventDeletionService(EventStore events, ArtifactStore artifa
         public Task Worker { get; set; } = Task.CompletedTask;
     }
 
+    private readonly IEventDeletionStore _events;
+    private readonly IEventArtifactCleanup _artifacts;
     private readonly object _gate = new();
     private readonly Dictionary<string, Operation> _operations = new();
     private Operation? _active;
     private bool _stopping;
+
+    public EventDeletionService(EventStore events, ArtifactStore artifacts)
+        : this(new EventDeletionStoreAdapter(events), new EventArtifactCleanupAdapter(artifacts))
+    {
+    }
+
+    internal EventDeletionService(IEventDeletionStore events, IEventArtifactCleanup artifacts)
+    {
+        _events = events;
+        _artifacts = artifacts;
+    }
 
     public EventDeletionStatus Start(EventDeletionRequest request)
     {
@@ -61,7 +74,7 @@ public sealed class EventDeletionService(EventStore events, ArtifactStore artifa
                 throw new InvalidOperationException("A history deletion is already running or the service is stopping.");
             // Keep a bounded number of completed results for retries and polling.
             while (_operations.Count >= 32) _operations.Remove(_operations.Keys.First());
-            var operation = new Operation(request, id, rejectedPlates ? events.CurrentRejectedPlateSequence() : null);
+            var operation = new Operation(request, id, rejectedPlates ? _events.CurrentRejectedPlateSequence() : null);
             _operations.Add(id, operation);
             _active = operation;
             operation.Worker = Task.Run(() => Run(operation));
@@ -108,10 +121,10 @@ public sealed class EventDeletionService(EventStore events, ArtifactStore artifa
             var request = operation.Request;
             if (request.EventId is { } id)
             {
-                var item = events.Get(id) ?? throw new KeyNotFoundException("Record no longer exists.");
+                var item = _events.Get(id) ?? throw new KeyNotFoundException("Record no longer exists.");
                 request = request with { EventId = item.EventId };
             }
-            long total = maximumSequence is long maximum ? events.CountRejectedPlatesForDeletion(request, maximum) : events.PrepareDeletion(request);
+            long total = maximumSequence is long maximum ? _events.CountRejectedPlatesForDeletion(request, maximum) : _events.PrepareDeletion(request);
             lock (_gate)
                 operation.Status = operation.Status with { TotalCount = total, State = operation.CancelRequested ? "Cancelling" : "Running" };
             while (true)
@@ -136,8 +149,8 @@ public sealed class EventDeletionService(EventStore events, ArtifactStore artifa
                 }
                 else
                 {
-                    var batch = events.DeleteQueuedBatchWithArtifacts();
-                    foreach (var record in batch.Records) artifacts.DeleteArtifacts(record);
+                    var batch = _events.DeleteQueuedBatchWithArtifacts();
+                    foreach (var record in batch.Records) _artifacts.DeleteArtifacts(record);
                     Advance(operation, batch.ProcessedCount, batch.Records.Count);
                     if (batch.ProcessedCount == 0)
                         throw new InvalidOperationException("Deletion queue did not advance.");
@@ -152,7 +165,7 @@ public sealed class EventDeletionService(EventStore events, ArtifactStore artifa
         }
         finally
         {
-            try { if (!maximumSequence.HasValue) events.ClearDeletionQueue(); }
+            try { if (!maximumSequence.HasValue) _events.ClearDeletionQueue(); }
             catch (Exception)
             {
                 state = "Failed";
@@ -168,15 +181,15 @@ public sealed class EventDeletionService(EventStore events, ArtifactStore artifa
 
     private int DeleteRejectedBatch(Operation operation, long maximumSequence)
     {
-        lock (artifacts.RejectedPlateImageGate)
+        lock (_artifacts.RejectedPlateImageGate)
         {
-            var records = events.ReadRejectedDeletionBatch(operation.Request, maximumSequence);
+            var records = _events.ReadRejectedDeletionBatch(operation.Request, maximumSequence);
             int cleaned = 0;
             try
             {
                 foreach (var record in records)
                 {
-                    artifacts.DeleteArtifacts(record, rejectedPlate: true);
+                    _artifacts.DeleteArtifacts(record, rejectedPlate: true);
                     cleaned++;
                 }
             }
@@ -185,7 +198,7 @@ public sealed class EventDeletionService(EventStore events, ArtifactStore artifa
                 // A locked image leaves its row available for a later retry. Commit
                 // and report any successful prefix even if a subsequent file failed.
                 if (cleaned > 0)
-                    Advance(operation, cleaned, events.DeleteRejectedPlateRows(records.Take(cleaned)));
+                    Advance(operation, cleaned, _events.DeleteRejectedPlateRows(records.Take(cleaned)));
             }
             return cleaned;
         }

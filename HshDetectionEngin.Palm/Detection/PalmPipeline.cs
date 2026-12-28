@@ -19,7 +19,7 @@ public sealed class PalmPipeline : IProcessingPipeline
     private readonly PalmPipelineOptions _options;
     private readonly InferenceSession _detector;
     private readonly InferenceSession? _recognizer;
-    private readonly PalmDatabase? _database;
+    private readonly IPalmIdentityStore? _database;
     private readonly string _detectorKind;
     private readonly string _detectorInput;
     private readonly bool _detectorUsesNhwc;
@@ -37,6 +37,16 @@ public sealed class PalmPipeline : IProcessingPipeline
         string? recognitionPath = null,
         PalmDatabase? database = null,
         LicenseValidationResult? license = null)
+        : this(detectorPath, options, recognitionPath, (IPalmIdentityStore?)database, license)
+    {
+    }
+
+    internal PalmPipeline(
+        string detectorPath,
+        PalmPipelineOptions options,
+        string? recognitionPath,
+        IPalmIdentityStore? database,
+        LicenseValidationResult? license)
     {
         LicenseValidator.Require(license, LicensedFeature.Palm);
         _options = options;
@@ -92,7 +102,7 @@ public sealed class PalmPipeline : IProcessingPipeline
 
     private List<AnalysisDetection> ResolveRecognition(List<AnalysisDetection> detections)
     {
-        PalmDatabase database = _database!;
+        IPalmIdentityStore database = _database!;
         for (int index = 0; index < detections.Count; index++)
         {
             AnalysisDetection detection = detections[index];
@@ -148,7 +158,7 @@ public sealed class PalmPipeline : IProcessingPipeline
 
     private List<AnalysisDetection> RegisterDetectionOnlyUnknowns(List<AnalysisDetection> detections)
     {
-        PalmDatabase database = _database!;
+        IPalmIdentityStore database = _database!;
         for (int index = 0; index < detections.Count; index++)
         {
             AnalysisDetection detection = detections[index];
